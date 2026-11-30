@@ -214,3 +214,9 @@ stage_directory = "/path/to/stages"
 Without a custom configuration, the default stage is `default.toml` and stages are stored in `~/.aerostage/stages`. The stage directory is created when saving a stage.
 
 When running with `cargo run`, stages are stored in the current working directory.
+
+## Logs
+
+AeroStage logs errors and changes to `~/Library/Logs/aerostage/aerostage.log`. Look there when a command started from AeroSpace doesn't do what you expect.
+
+To see more detail, set `log_level = "debug"` in the configuration, or run a command with `AEROSTAGE_LOG=debug`. Use `log_level = "off"` to turn logging off.
