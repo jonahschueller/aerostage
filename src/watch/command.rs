@@ -1,19 +1,17 @@
-use std::{
-    path::PathBuf,
-    sync::mpsc::{self, RecvTimeoutError},
-    thread,
-    time::Duration,
-};
+use std::{path::PathBuf, sync::mpsc, time::Duration};
 
 use anyhow::{Context, Result};
 use log::{debug, error, info};
 
 use crate::{
-    aerospace::{Aerospace, AerospaceEventStream, AerospaceWindow},
+    aerospace::{Aerospace, AerospaceWindow},
     cli::CommandHandler,
     config::Config,
     stage::{lock::StageLock, repository::StageRepository, run_files::RunFiles},
-    watch::watched_stage::{WatchedStage, WindowMove},
+    watch::{
+        input::{Wakeup, Wakeups, forward_events},
+        watched_stage::{WatchedStage, WindowMove},
+    },
 };
 
 const QUIET_PERIOD: Duration = Duration::from_millis(300);
@@ -49,11 +47,17 @@ impl CommandHandler for WatchCommandHandler {
         let (bound, total) = watcher.bound_entries();
         info!("restored stage '{stage_name}': bound {bound}/{total} entries");
 
-        for burst in bursts(events, QUIET_PERIOD) {
-            burst.context("Failed to read AeroSpace events.")?;
-            if let Err(err) = watcher.sync() {
-                error!("Failed to sync stage '{stage_name}': {err:#}");
-                eprintln!("Failed to sync stage '{stage_name}': {err:#}");
+        let (inputs, receiver) = mpsc::channel();
+        forward_events(events, inputs);
+
+        for wakeup in Wakeups::new(receiver, QUIET_PERIOD) {
+            match wakeup.context("Failed to read AeroSpace events.")? {
+                Wakeup::Burst => {
+                    if let Err(err) = watcher.sync() {
+                        error!("Failed to sync stage '{stage_name}': {err:#}");
+                        eprintln!("Failed to sync stage '{stage_name}': {err:#}");
+                    }
+                }
             }
         }
 
@@ -161,40 +165,12 @@ fn focused_workspace(aerospace: &Aerospace, stage: &WatchedStage) -> Result<Opti
     Ok(Some(focused.workspace))
 }
 
-/// Yields once per burst of events, after no event arrived for `quiet`. Ends
-/// when the event stream ends.
-fn bursts(events: AerospaceEventStream, quiet: Duration) -> impl Iterator<Item = Result<()>> {
-    let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || {
-        for event in events {
-            if sender.send(event).is_err() {
-                break;
-            }
-        }
-    });
-
-    std::iter::from_fn(move || {
-        if let Err(err) = receiver.recv().ok()? {
-            return Some(Err(err));
-        }
-        loop {
-            match receiver.recv_timeout(quiet) {
-                Ok(Ok(_)) => continue,
-                Ok(Err(err)) => return Some(Err(err)),
-                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
-                    return Some(Ok(()));
-                }
-            }
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
 
     use super::*;
-    use crate::{aerospace::AerospaceEvent, stage::UnresolvedStage};
+    use crate::stage::UnresolvedStage;
 
     fn watched(toml: &str) -> WatchedStage {
         WatchedStage::from(toml::from_str::<UnresolvedStage>(toml).unwrap())
@@ -279,36 +255,5 @@ app = "Slack"
 
         assert_eq!(fs::read_to_string(&path).unwrap(), SAFARI_ON_1);
         let _ = fs::remove_dir_all(path.parent().unwrap());
-    }
-
-    struct Paced(Vec<(Duration, AerospaceEvent)>);
-
-    impl Iterator for Paced {
-        type Item = Result<AerospaceEvent>;
-
-        fn next(&mut self) -> Option<Self::Item> {
-            if self.0.is_empty() {
-                return None;
-            }
-            let (delay, event) = self.0.remove(0);
-            thread::sleep(delay);
-            Some(Ok(event))
-        }
-    }
-
-    #[test]
-    fn bursts_group_events_that_arrive_close_together() {
-        let short = Duration::from_millis(1);
-        let long = Duration::from_millis(200);
-        let events = Paced(vec![
-            (short, AerospaceEvent::FocusChanged),
-            (short, AerospaceEvent::WindowDetected),
-            (long, AerospaceEvent::FocusChanged),
-        ]);
-
-        let bursts: Vec<_> = bursts(Box::new(events), Duration::from_millis(50)).collect();
-
-        assert_eq!(bursts.len(), 2);
-        assert!(bursts.iter().all(Result::is_ok));
     }
 }
