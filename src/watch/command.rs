@@ -9,6 +9,7 @@ use crate::{
     config::Config,
     stage::{lock::StageLock, repository::StageRepository, run_files::RunFiles},
     watch::{
+        control::{ControlServer, Request, Response},
         input::{Wakeup, Wakeups, forward_events},
         watched_stage::{WatchedStage, WindowMove},
     },
@@ -24,7 +25,7 @@ impl CommandHandler for WatchCommandHandler {
     fn run_command(&self, config: &Config) -> Result<()> {
         let stage_name = config.resolve_stage_name(self.stage.as_deref());
         let run_files = RunFiles::for_stage(config, &config.stage_directory.join(stage_name))?;
-        let _lock = StageLock::try_acquire(&run_files)?;
+        let lock = StageLock::try_acquire(&run_files)?;
         let stage_file = StageRepository::load_from_relative_path(config, stage_name)
             .context("Failed to load stage from file.")?;
         info!(
@@ -48,22 +49,23 @@ impl CommandHandler for WatchCommandHandler {
         info!("restored stage '{stage_name}': bound {bound}/{total} entries");
 
         let (inputs, receiver) = mpsc::channel();
+        let _server = ControlServer::start(&lock, &run_files.socket, inputs.clone())?;
         forward_events(events, inputs);
 
-        for wakeup in Wakeups::new(receiver, QUIET_PERIOD) {
-            match wakeup.context("Failed to read AeroSpace events.")? {
-                Wakeup::Burst => {
-                    if let Err(err) = watcher.sync() {
-                        error!("Failed to sync stage '{stage_name}': {err:#}");
-                        eprintln!("Failed to sync stage '{stage_name}': {err:#}");
-                    }
-                }
+        match watcher.run(stage_name, Wakeups::new(receiver, QUIET_PERIOD))? {
+            Exit::Stopped => info!("stopped watching stage '{stage_name}' on request"),
+            Exit::EventsEnded => {
+                info!("stopped watching stage '{stage_name}': AeroSpace closed the event stream")
             }
         }
-
-        info!("stopped watching stage '{stage_name}': AeroSpace closed the event stream");
         Ok(())
     }
+}
+
+#[derive(Debug, PartialEq)]
+enum Exit {
+    Stopped,
+    EventsEnded,
 }
 
 struct StageWatcher {
@@ -83,6 +85,31 @@ impl StageWatcher {
             stage,
             path,
         })
+    }
+
+    fn run(
+        &mut self,
+        stage_name: &str,
+        wakeups: impl Iterator<Item = Result<Wakeup>>,
+    ) -> Result<Exit> {
+        for wakeup in wakeups {
+            match wakeup.context("Failed to read AeroSpace events.")? {
+                Wakeup::Burst => self.sync_and_report(stage_name),
+                Wakeup::Control(Request::Stop, reply) => {
+                    self.sync_and_report(stage_name);
+                    let _ = reply.send(Response::Stopped);
+                    return Ok(Exit::Stopped);
+                }
+            }
+        }
+        Ok(Exit::EventsEnded)
+    }
+
+    fn sync_and_report(&mut self, stage_name: &str) {
+        if let Err(err) = self.sync() {
+            error!("Failed to sync stage '{stage_name}': {err:#}");
+            eprintln!("Failed to sync stage '{stage_name}': {err:#}");
+        }
     }
 
     fn sync(&mut self) -> Result<()> {
@@ -241,6 +268,23 @@ app = "Slack"
             .map(|workspace| workspace.name.to_string())
             .collect();
         assert_eq!(with_windows, ["3"]);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn stop_saves_pending_changes_and_replies_before_exiting() {
+        let path = temp_stage_file("stop", SAFARI_ON_1);
+        let aerospace = Aerospace::mock_with_windows(vec![window(10, "Safari", "Docs", "3")]);
+        let mut watcher =
+            StageWatcher::start(aerospace, watched(SAFARI_ON_1), path.clone()).unwrap();
+        let (reply, replies) = mpsc::channel();
+        let wakeups = [Ok(Wakeup::Control(Request::Stop, reply)), Ok(Wakeup::Burst)];
+
+        let exit = watcher.run("work", wakeups.into_iter()).unwrap();
+
+        assert_eq!(exit, Exit::Stopped);
+        assert_eq!(replies.try_recv().unwrap(), Response::Stopped);
+        assert_ne!(fs::read_to_string(&path).unwrap(), SAFARI_ON_1);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 

@@ -6,18 +6,23 @@ use std::{
 
 use anyhow::Result;
 
-use crate::aerospace::{AerospaceEvent, AerospaceEventStream};
+use crate::{
+    aerospace::{AerospaceEvent, AerospaceEventStream},
+    watch::control::{Request, Response},
+};
 
 /// Everything that can wake the watch loop. Several threads send into one
 /// channel, and only the loop receives.
 pub enum Input {
     Event(Result<AerospaceEvent>),
     EventsEnded,
+    Control(Request, Sender<Response>),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub enum Wakeup {
     Burst,
+    Control(Request, Sender<Response>),
 }
 
 pub fn forward_events(events: AerospaceEventStream, inputs: Sender<Input>) {
@@ -31,8 +36,9 @@ pub fn forward_events(events: AerospaceEventStream, inputs: Sender<Input>) {
     });
 }
 
-/// Yields a burst once no event arrived for `quiet`. Ends when the event
-/// stream ends.
+/// Yields a burst once no event arrived for `quiet`, and each control
+/// request as it arrives. Pending events are yielded as a burst before the
+/// request. Ends when the event stream ends.
 pub struct Wakeups {
     receiver: Receiver<Input>,
     quiet: Duration,
@@ -79,6 +85,13 @@ impl Iterator for Wakeups {
                     self.stashed = Some(Input::EventsEnded);
                     return events_pending.then_some(Ok(Wakeup::Burst));
                 }
+                Input::Control(request, reply) if events_pending => {
+                    self.stashed = Some(Input::Control(request, reply));
+                    return Some(Ok(Wakeup::Burst));
+                }
+                Input::Control(request, reply) => {
+                    return Some(Ok(Wakeup::Control(request, reply)));
+                }
             }
         }
     }
@@ -113,6 +126,10 @@ mod tests {
         Wakeups::new(receiver, Duration::from_millis(50))
     }
 
+    fn is_burst(wakeup: &Wakeup) -> bool {
+        matches!(wakeup, Wakeup::Burst)
+    }
+
     const SHORT: Duration = Duration::from_millis(1);
     const LONG: Duration = Duration::from_millis(200);
 
@@ -126,7 +143,35 @@ mod tests {
 
         let wakeups: Vec<_> = wakeups.map(Result::unwrap).collect();
 
-        assert_eq!(wakeups, [Wakeup::Burst, Wakeup::Burst]);
+        assert_eq!(wakeups.len(), 2);
+        assert!(wakeups.iter().all(is_burst));
+    }
+
+    #[test]
+    fn a_control_request_does_not_wait_for_the_quiet_period() {
+        let (inputs, receiver) = mpsc::channel();
+        let (reply, _replies) = mpsc::channel();
+        inputs.send(Input::Control(Request::Stop, reply)).unwrap();
+        let mut wakeups = Wakeups::new(receiver, Duration::from_secs(60));
+
+        let wakeup = wakeups.next().unwrap().unwrap();
+
+        assert!(matches!(wakeup, Wakeup::Control(Request::Stop, _)));
+    }
+
+    #[test]
+    fn pending_events_are_synced_before_a_control_request() {
+        let (inputs, receiver) = mpsc::channel();
+        let (reply, _replies) = mpsc::channel();
+        inputs
+            .send(Input::Event(Ok(AerospaceEvent::FocusChanged)))
+            .unwrap();
+        inputs.send(Input::Control(Request::Stop, reply)).unwrap();
+        let mut wakeups = Wakeups::new(receiver, Duration::from_secs(60));
+
+        assert!(is_burst(&wakeups.next().unwrap().unwrap()));
+        let wakeup = wakeups.next().unwrap().unwrap();
+        assert!(matches!(wakeup, Wakeup::Control(Request::Stop, _)));
     }
 
     #[test]
