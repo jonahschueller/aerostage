@@ -12,7 +12,7 @@ use crate::{
     aerospace::{Aerospace, AerospaceEventStream, AerospaceWindow},
     cli::CommandHandler,
     config::Config,
-    stage::{lock::StageLock, repository::StageRepository},
+    stage::{lock::StageLock, repository::StageRepository, run_files::RunFiles},
     watch::watched_stage::{WatchedStage, WindowMove},
 };
 
@@ -25,7 +25,8 @@ pub struct WatchCommandHandler {
 impl CommandHandler for WatchCommandHandler {
     fn run_command(&self, config: &Config) -> Result<()> {
         let stage_name = config.resolve_stage_name(self.stage.as_deref());
-        let _lock = StageLock::try_acquire(&config.stage_directory.join(stage_name))?;
+        let run_files = RunFiles::for_stage(config, &config.stage_directory.join(stage_name))?;
+        let _lock = StageLock::try_acquire(&run_files)?;
         let stage_file = StageRepository::load_from_relative_path(config, stage_name)
             .context("Failed to load stage from file.")?;
         info!(
