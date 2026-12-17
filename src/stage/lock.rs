@@ -54,6 +54,21 @@ impl StageLock {
             Err(TryLockError::Error(source)) => Err(io_error(source)),
         }
     }
+
+    /// Takes the lock for a moment when it is free, so a watch starting at
+    /// that instant fails as if another watch held it.
+    pub fn is_held(files: &RunFiles) -> io::Result<bool> {
+        let file = match File::open(&files.lock) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(err),
+        };
+        match file.try_lock() {
+            Ok(()) => Ok(false),
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(source)) => Err(source),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -107,6 +122,19 @@ mod tests {
         let _work = StageLock::try_acquire(&files(&dir, "work")).unwrap();
 
         assert!(StageLock::try_acquire(&files(&dir, "home")).is_ok());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn is_held_reports_whether_a_lock_is_taken() {
+        let dir = temp_dir("is-held");
+        let files = files(&dir, "work");
+
+        assert!(!StageLock::is_held(&files).unwrap());
+        let lock = StageLock::try_acquire(&files).unwrap();
+        assert!(StageLock::is_held(&files).unwrap());
+        drop(lock);
+        assert!(!StageLock::is_held(&files).unwrap());
         let _ = fs::remove_dir_all(dir);
     }
 

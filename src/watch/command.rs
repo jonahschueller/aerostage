@@ -197,7 +197,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::stage::UnresolvedStage;
+    use crate::{stage::UnresolvedStage, watch::control::client};
 
     fn watched(toml: &str) -> WatchedStage {
         WatchedStage::from(toml::from_str::<UnresolvedStage>(toml).unwrap())
@@ -299,5 +299,34 @@ app = "Slack"
 
         assert_eq!(fs::read_to_string(&path).unwrap(), SAFARI_ON_1);
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_stop_sent_over_the_socket_ends_the_watch() {
+        let dir = std::env::temp_dir().join(format!("aerostage-watch-e2e-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let config = Config {
+            run_directory: dir.join("run"),
+            ..Config::with_stage_dir(dir.join("stages"))
+        };
+        let files = RunFiles::for_stage(&config, &config.stage_directory.join("work")).unwrap();
+        fs::create_dir_all(&config.stage_directory).unwrap();
+        fs::write(&files.stage, SAFARI_ON_1).unwrap();
+        let lock = StageLock::try_acquire(&files).unwrap();
+        let aerospace = Aerospace::mock_with_windows(vec![window(10, "Safari", "Docs", "1")]);
+        let mut watcher =
+            StageWatcher::start(aerospace, watched(SAFARI_ON_1), files.stage.clone()).unwrap();
+        let (inputs, receiver) = mpsc::channel();
+        let _server = ControlServer::start(&lock, &files.socket, inputs).unwrap();
+
+        let client_files = files.clone();
+        let client = std::thread::spawn(move || client::send(&client_files, &Request::Stop));
+        let exit = watcher
+            .run("work", Wakeups::new(receiver, QUIET_PERIOD))
+            .unwrap();
+
+        assert_eq!(exit, Exit::Stopped);
+        assert_eq!(client.join().unwrap().unwrap(), Response::Stopped);
+        let _ = fs::remove_dir_all(dir);
     }
 }
