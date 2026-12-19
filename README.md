@@ -33,6 +33,7 @@ AeroStage saves named **stages**: snapshots of which windows belong on which Aer
 aerostage capture work
 aerostage restore work
 aerostage watch work
+aerostage watch status work
 aerostage watch stop work
 aerostage list
 aerostage show work
@@ -41,6 +42,7 @@ aerostage show work
 - `capture [stage]` saves the current workspace arrangement. Omit the stage name to use the default stage. Use `--stdout` to print the stage instead of saving it.
 - `restore [stage]` restores a saved arrangement. Windows AeroStage cannot match are left where they are.
 - `watch [stage]` restores a stage, then keeps it in sync with AeroSpace while it runs. `watch start [stage]` is the same.
+- `watch status [stage]` shows which entries of a watched stage are bound to a window. Add `--json` for JSON output.
 - `watch stop [stage]` stops the watch for a stage.
 - `list` shows the saved stages. Add `--json` for JSON output.
 - `show [stage]` prints a stage without restoring it.
@@ -114,6 +116,19 @@ after-startup-command = ['exec-and-forget aerostage watch']
 ```
 
 Stop it with `aerostage watch stop work`, or `aerostage watch stop` for the default stage. Watch saves the stage once more before it exits, and `watch stop` returns once the watch has exited, so `aerostage watch stop && aerostage watch` restarts it. Stopping a stage that isn't watched only prints a notice.
+
+`aerostage watch status work` lists the stage's entries and whether each is bound to a window or waiting for one:
+
+```text
+Stage 'work' is watched: 2 of 3 entries bound.
+
+WORKSPACE    | APP    | TITLE | STATE
+1            | Safari | Docs  | bound
+@focused (4) | Slack  |       | bound
+2            | Zed    |       | waiting
+```
+
+`--json` prints the same entries, plus `"watched": false` when no watch runs for the stage.
 
 `aerostage watch start work` is the long form of `aerostage watch work`. Use it to watch a stage named like a subcommand, such as `stop`.
 
