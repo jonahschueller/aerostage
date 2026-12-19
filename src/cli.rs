@@ -8,7 +8,7 @@ use crate::{
     config::Config,
     restore::RestoreCommandHandler,
     stage::commands::{StageListCommandHandler, StageShowCommandHandler},
-    watch::WatchCommandHandler,
+    watch::{StopCommandHandler, WatchCommandHandler},
 };
 
 pub trait CommandHandler {
@@ -57,6 +57,11 @@ pub struct WatchArgs {
 }
 
 #[derive(Args, Debug)]
+pub struct StopArgs {
+    pub stage: Option<String>,
+}
+
+#[derive(Args, Debug)]
 pub struct ListArgs {
     #[arg(long, action = clap::ArgAction::SetTrue)]
     pub json: bool,
@@ -79,6 +84,12 @@ impl From<RestoreArgs> for RestoreCommandHandler {
 impl From<WatchArgs> for WatchCommandHandler {
     fn from(args: WatchArgs) -> Self {
         WatchCommandHandler { stage: args.stage }
+    }
+}
+
+impl From<StopArgs> for StopCommandHandler {
+    fn from(args: StopArgs) -> Self {
+        StopCommandHandler { stage: args.stage }
     }
 }
 
@@ -115,6 +126,7 @@ pub enum Commands {
     Capture(CaptureArgs),
     Restore(RestoreArgs),
     Watch(WatchArgs),
+    Stop(StopArgs),
     List(ListArgs),
     Show(ShowArgs),
 }
@@ -125,6 +137,7 @@ impl Commands {
             Self::Capture(_) => "capture",
             Self::Restore(_) => "restore",
             Self::Watch(_) => "watch",
+            Self::Stop(_) => "stop",
             Self::List(_) => "list",
             Self::Show(_) => "show",
         }
@@ -135,6 +148,7 @@ impl Commands {
             Self::Capture(capture_args) => Box::new(CaptureCommandHandler::from(capture_args)),
             Self::Restore(restore_args) => Box::new(RestoreCommandHandler::from(restore_args)),
             Self::Watch(watch_args) => Box::new(WatchCommandHandler::from(watch_args)),
+            Self::Stop(stop_args) => Box::new(StopCommandHandler::from(stop_args)),
             Self::List(list_args) => Box::new(StageListCommandHandler::from(list_args)),
             Self::Show(show_args) => Box::new(StageShowCommandHandler::from(show_args)),
         }
@@ -212,6 +226,21 @@ mod tests {
         match cli.command {
             Commands::Watch(args) => assert_eq!(args.stage.as_deref(), Some("work")),
             _ => panic!("expected watch command"),
+        }
+    }
+
+    #[test]
+    fn stop_stage_argument_is_optional() {
+        let cli = Cli::try_parse_from(["aerostage", "stop"]).unwrap();
+        match cli.command {
+            Commands::Stop(args) => assert!(args.stage.is_none()),
+            _ => panic!("expected stop command"),
+        }
+
+        let cli = Cli::try_parse_from(["aerostage", "stop", "work"]).unwrap();
+        match cli.command {
+            Commands::Stop(args) => assert_eq!(args.stage.as_deref(), Some("work")),
+            _ => panic!("expected stop command"),
         }
     }
 
