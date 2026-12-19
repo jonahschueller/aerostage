@@ -51,13 +51,24 @@ pub struct RestoreArgs {
     pub from_workspaces: Option<String>,
 }
 
+// `aerostage watch [stage]` keeps working as the short form of `watch start`,
+// so a subcommand name wins over a stage of the same name.
 #[derive(Args, Debug)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct WatchArgs {
+    #[command(subcommand)]
+    pub command: Option<WatchCommand>,
     pub stage: Option<String>,
 }
 
+#[derive(Subcommand, Debug)]
+pub enum WatchCommand {
+    Start(WatchStageArgs),
+    Stop(WatchStageArgs),
+}
+
 #[derive(Args, Debug)]
-pub struct StopArgs {
+pub struct WatchStageArgs {
     pub stage: Option<String>,
 }
 
@@ -81,15 +92,13 @@ impl From<RestoreArgs> for RestoreCommandHandler {
     }
 }
 
-impl From<WatchArgs> for WatchCommandHandler {
-    fn from(args: WatchArgs) -> Self {
-        WatchCommandHandler { stage: args.stage }
-    }
-}
-
-impl From<StopArgs> for StopCommandHandler {
-    fn from(args: StopArgs) -> Self {
-        StopCommandHandler { stage: args.stage }
+impl WatchArgs {
+    fn into_handler(self) -> Box<dyn CommandHandler> {
+        match self.command {
+            None => Box::new(WatchCommandHandler { stage: self.stage }),
+            Some(WatchCommand::Start(args)) => Box::new(WatchCommandHandler { stage: args.stage }),
+            Some(WatchCommand::Stop(args)) => Box::new(StopCommandHandler { stage: args.stage }),
+        }
     }
 }
 
@@ -126,7 +135,6 @@ pub enum Commands {
     Capture(CaptureArgs),
     Restore(RestoreArgs),
     Watch(WatchArgs),
-    Stop(StopArgs),
     List(ListArgs),
     Show(ShowArgs),
 }
@@ -136,8 +144,11 @@ impl Commands {
         match self {
             Self::Capture(_) => "capture",
             Self::Restore(_) => "restore",
+            Self::Watch(WatchArgs {
+                command: Some(WatchCommand::Stop(_)),
+                ..
+            }) => "watch stop",
             Self::Watch(_) => "watch",
-            Self::Stop(_) => "stop",
             Self::List(_) => "list",
             Self::Show(_) => "show",
         }
@@ -147,8 +158,7 @@ impl Commands {
         match self {
             Self::Capture(capture_args) => Box::new(CaptureCommandHandler::from(capture_args)),
             Self::Restore(restore_args) => Box::new(RestoreCommandHandler::from(restore_args)),
-            Self::Watch(watch_args) => Box::new(WatchCommandHandler::from(watch_args)),
-            Self::Stop(stop_args) => Box::new(StopCommandHandler::from(stop_args)),
+            Self::Watch(watch_args) => watch_args.into_handler(),
             Self::List(list_args) => Box::new(StageListCommandHandler::from(list_args)),
             Self::Show(show_args) => Box::new(StageShowCommandHandler::from(show_args)),
         }
@@ -214,34 +224,48 @@ mod tests {
         }
     }
 
-    #[test]
-    fn watch_stage_argument_is_optional() {
-        let cli = Cli::try_parse_from(["aerostage", "watch"]).unwrap();
+    fn watch_args(args: &[&str]) -> WatchArgs {
+        let cli = Cli::try_parse_from(["aerostage", "watch"].iter().chain(args)).unwrap();
         match cli.command {
-            Commands::Watch(args) => assert!(args.stage.is_none()),
-            _ => panic!("expected watch command"),
-        }
-
-        let cli = Cli::try_parse_from(["aerostage", "watch", "work"]).unwrap();
-        match cli.command {
-            Commands::Watch(args) => assert_eq!(args.stage.as_deref(), Some("work")),
+            Commands::Watch(args) => args,
             _ => panic!("expected watch command"),
         }
     }
 
     #[test]
-    fn stop_stage_argument_is_optional() {
-        let cli = Cli::try_parse_from(["aerostage", "stop"]).unwrap();
-        match cli.command {
-            Commands::Stop(args) => assert!(args.stage.is_none()),
-            _ => panic!("expected stop command"),
-        }
+    fn bare_watch_starts_a_watch_with_an_optional_stage() {
+        let args = watch_args(&[]);
+        assert!(args.command.is_none());
+        assert!(args.stage.is_none());
 
-        let cli = Cli::try_parse_from(["aerostage", "stop", "work"]).unwrap();
-        match cli.command {
-            Commands::Stop(args) => assert_eq!(args.stage.as_deref(), Some("work")),
-            _ => panic!("expected stop command"),
+        let args = watch_args(&["work"]);
+        assert!(args.command.is_none());
+        assert_eq!(args.stage.as_deref(), Some("work"));
+    }
+
+    #[test]
+    fn watch_start_and_stop_take_an_optional_stage() {
+        match watch_args(&["start"]).command {
+            Some(WatchCommand::Start(args)) => assert!(args.stage.is_none()),
+            other => panic!("expected watch start, got {other:?}"),
         }
+        match watch_args(&["stop", "work"]).command {
+            Some(WatchCommand::Stop(args)) => assert_eq!(args.stage.as_deref(), Some("work")),
+            other => panic!("expected watch stop, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn watch_start_reaches_a_stage_named_like_a_subcommand() {
+        match watch_args(&["start", "stop"]).command {
+            Some(WatchCommand::Start(args)) => assert_eq!(args.stage.as_deref(), Some("stop")),
+            other => panic!("expected watch start, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stop_is_not_a_top_level_command() {
+        assert!(Cli::try_parse_from(["aerostage", "stop"]).is_err());
     }
 
     #[test]
