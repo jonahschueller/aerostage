@@ -19,6 +19,7 @@ const AEROSTAGE_DEFAULT_STAGES_DIR: &str = "stages";
 pub struct Config {
     pub stage_directory: PathBuf,
     pub default_stage: String,
+    pub run_directory: PathBuf,
     pub log_file: PathBuf,
     pub log_level: LevelFilter,
 }
@@ -34,6 +35,7 @@ impl Default for Config {
 impl Config {
     pub fn with_stage_dir(stage_dir: PathBuf) -> Self {
         Config {
+            run_directory: Self::default_run_directory(&stage_dir),
             stage_directory: stage_dir,
             default_stage: AEROSTAGE_DEFAULT_STAGE_NAME.to_string(),
             log_file: Self::default_log_file(),
@@ -78,6 +80,18 @@ impl Config {
         dirs::home_dir()
             .expect("Failed to derive user home dir.")
             .join("Library/Logs/aerostage/aerostage.log")
+    }
+
+    #[cfg(all(debug_assertions, feature = "cwd-stages"))]
+    fn default_run_directory(stage_dir: &Path) -> PathBuf {
+        stage_dir.to_path_buf()
+    }
+
+    #[cfg(not(all(debug_assertions, feature = "cwd-stages")))]
+    fn default_run_directory(_stage_dir: &Path) -> PathBuf {
+        dirs::data_dir()
+            .expect("Failed to derive the user's application support dir.")
+            .join("aerostage/run")
     }
 
     fn default_stage_directory() -> PathBuf {

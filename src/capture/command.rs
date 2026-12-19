@@ -7,7 +7,7 @@ use crate::{
     capture::capture::StageCapturer,
     cli::CommandHandler,
     common::parse_workspace_list,
-    stage::{lock::StageLock, repository::StageRepository},
+    stage::{lock::StageLock, repository::StageRepository, run_files::RunFiles},
 };
 
 pub struct CaptureCommandHandler {
@@ -71,11 +71,10 @@ impl CommandHandler for CaptureCommandHandler {
             self.name.as_deref(),
             self.stdout_output,
         )?;
-        let _lock = target
-            .path
-            .as_deref()
-            .map(StageLock::try_acquire)
-            .transpose()?;
+        let _lock = match target.path.as_deref() {
+            Some(path) => Some(StageLock::try_acquire(&RunFiles::for_stage(config, path)?)?),
+            None => None,
+        };
 
         let aerospace = Aerospace::connect()?;
 

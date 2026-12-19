@@ -11,6 +11,7 @@ use crate::aerospace::{AerospaceLayout, AerospaceWorkspaceId};
 pub mod commands;
 pub mod lock;
 pub mod repository;
+pub mod run_files;
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "snake_case")]

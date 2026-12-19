@@ -1,19 +1,18 @@
-use std::{
-    path::PathBuf,
-    sync::mpsc::{self, RecvTimeoutError},
-    thread,
-    time::Duration,
-};
+use std::{path::PathBuf, sync::mpsc, time::Duration};
 
 use anyhow::{Context, Result};
 use log::{debug, error, info};
 
 use crate::{
-    aerospace::{Aerospace, AerospaceEventStream, AerospaceWindow},
+    aerospace::{Aerospace, AerospaceWindow},
     cli::CommandHandler,
     config::Config,
-    stage::{lock::StageLock, repository::StageRepository},
-    watch::watched_stage::{WatchedStage, WindowMove},
+    stage::{lock::StageLock, repository::StageRepository, run_files::RunFiles},
+    watch::{
+        control::{ControlServer, Request, Response},
+        input::{Wakeup, Wakeups, forward_events},
+        watched_stage::{WatchedStage, WindowMove},
+    },
 };
 
 const QUIET_PERIOD: Duration = Duration::from_millis(300);
@@ -25,7 +24,8 @@ pub struct WatchCommandHandler {
 impl CommandHandler for WatchCommandHandler {
     fn run_command(&self, config: &Config) -> Result<()> {
         let stage_name = config.resolve_stage_name(self.stage.as_deref());
-        let _lock = StageLock::try_acquire(&config.stage_directory.join(stage_name))?;
+        let run_files = RunFiles::for_stage(config, &config.stage_directory.join(stage_name))?;
+        let lock = StageLock::try_acquire(&run_files)?;
         let stage_file = StageRepository::load_from_relative_path(config, stage_name)
             .context("Failed to load stage from file.")?;
         info!(
@@ -48,17 +48,24 @@ impl CommandHandler for WatchCommandHandler {
         let (bound, total) = watcher.bound_entries();
         info!("restored stage '{stage_name}': bound {bound}/{total} entries");
 
-        for burst in bursts(events, QUIET_PERIOD) {
-            burst.context("Failed to read AeroSpace events.")?;
-            if let Err(err) = watcher.sync() {
-                error!("Failed to sync stage '{stage_name}': {err:#}");
-                eprintln!("Failed to sync stage '{stage_name}': {err:#}");
+        let (inputs, receiver) = mpsc::channel();
+        let _server = ControlServer::start(&lock, &run_files.socket, inputs.clone())?;
+        forward_events(events, inputs);
+
+        match watcher.run(stage_name, Wakeups::new(receiver, QUIET_PERIOD))? {
+            Exit::Stopped => info!("stopped watching stage '{stage_name}' on request"),
+            Exit::EventsEnded => {
+                info!("stopped watching stage '{stage_name}': AeroSpace closed the event stream")
             }
         }
-
-        info!("stopped watching stage '{stage_name}': AeroSpace closed the event stream");
         Ok(())
     }
+}
+
+#[derive(Debug, PartialEq)]
+enum Exit {
+    Stopped,
+    EventsEnded,
 }
 
 struct StageWatcher {
@@ -78,6 +85,31 @@ impl StageWatcher {
             stage,
             path,
         })
+    }
+
+    fn run(
+        &mut self,
+        stage_name: &str,
+        wakeups: impl Iterator<Item = Result<Wakeup>>,
+    ) -> Result<Exit> {
+        for wakeup in wakeups {
+            match wakeup.context("Failed to read AeroSpace events.")? {
+                Wakeup::Burst => self.sync_and_report(stage_name),
+                Wakeup::Control(Request::Stop, reply) => {
+                    self.sync_and_report(stage_name);
+                    let _ = reply.send(Response::Stopped);
+                    return Ok(Exit::Stopped);
+                }
+            }
+        }
+        Ok(Exit::EventsEnded)
+    }
+
+    fn sync_and_report(&mut self, stage_name: &str) {
+        if let Err(err) = self.sync() {
+            error!("Failed to sync stage '{stage_name}': {err:#}");
+            eprintln!("Failed to sync stage '{stage_name}': {err:#}");
+        }
     }
 
     fn sync(&mut self) -> Result<()> {
@@ -160,40 +192,12 @@ fn focused_workspace(aerospace: &Aerospace, stage: &WatchedStage) -> Result<Opti
     Ok(Some(focused.workspace))
 }
 
-/// Yields once per burst of events, after no event arrived for `quiet`. Ends
-/// when the event stream ends.
-fn bursts(events: AerospaceEventStream, quiet: Duration) -> impl Iterator<Item = Result<()>> {
-    let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || {
-        for event in events {
-            if sender.send(event).is_err() {
-                break;
-            }
-        }
-    });
-
-    std::iter::from_fn(move || {
-        if let Err(err) = receiver.recv().ok()? {
-            return Some(Err(err));
-        }
-        loop {
-            match receiver.recv_timeout(quiet) {
-                Ok(Ok(_)) => continue,
-                Ok(Err(err)) => return Some(Err(err)),
-                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
-                    return Some(Ok(()));
-                }
-            }
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
 
     use super::*;
-    use crate::{aerospace::AerospaceEvent, stage::UnresolvedStage};
+    use crate::{stage::UnresolvedStage, watch::control::client};
 
     fn watched(toml: &str) -> WatchedStage {
         WatchedStage::from(toml::from_str::<UnresolvedStage>(toml).unwrap())
@@ -268,6 +272,23 @@ app = "Slack"
     }
 
     #[test]
+    fn stop_saves_pending_changes_and_replies_before_exiting() {
+        let path = temp_stage_file("stop", SAFARI_ON_1);
+        let aerospace = Aerospace::mock_with_windows(vec![window(10, "Safari", "Docs", "3")]);
+        let mut watcher =
+            StageWatcher::start(aerospace, watched(SAFARI_ON_1), path.clone()).unwrap();
+        let (reply, replies) = mpsc::channel();
+        let wakeups = [Ok(Wakeup::Control(Request::Stop, reply)), Ok(Wakeup::Burst)];
+
+        let exit = watcher.run("work", wakeups.into_iter()).unwrap();
+
+        assert_eq!(exit, Exit::Stopped);
+        assert_eq!(replies.try_recv().unwrap(), Response::Stopped);
+        assert_ne!(fs::read_to_string(&path).unwrap(), SAFARI_ON_1);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
     fn sync_leaves_the_stage_file_alone_when_nothing_changed() {
         let path = temp_stage_file("unchanged", SAFARI_ON_1);
         let aerospace = Aerospace::mock_with_windows(vec![window(10, "Safari", "Docs", "1")]);
@@ -280,34 +301,32 @@ app = "Slack"
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
-    struct Paced(Vec<(Duration, AerospaceEvent)>);
-
-    impl Iterator for Paced {
-        type Item = Result<AerospaceEvent>;
-
-        fn next(&mut self) -> Option<Self::Item> {
-            if self.0.is_empty() {
-                return None;
-            }
-            let (delay, event) = self.0.remove(0);
-            thread::sleep(delay);
-            Some(Ok(event))
-        }
-    }
-
     #[test]
-    fn bursts_group_events_that_arrive_close_together() {
-        let short = Duration::from_millis(1);
-        let long = Duration::from_millis(200);
-        let events = Paced(vec![
-            (short, AerospaceEvent::FocusChanged),
-            (short, AerospaceEvent::WindowDetected),
-            (long, AerospaceEvent::FocusChanged),
-        ]);
+    fn a_stop_sent_over_the_socket_ends_the_watch() {
+        let dir = std::env::temp_dir().join(format!("aerostage-watch-e2e-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let config = Config {
+            run_directory: dir.join("run"),
+            ..Config::with_stage_dir(dir.join("stages"))
+        };
+        let files = RunFiles::for_stage(&config, &config.stage_directory.join("work")).unwrap();
+        fs::create_dir_all(&config.stage_directory).unwrap();
+        fs::write(&files.stage, SAFARI_ON_1).unwrap();
+        let lock = StageLock::try_acquire(&files).unwrap();
+        let aerospace = Aerospace::mock_with_windows(vec![window(10, "Safari", "Docs", "1")]);
+        let mut watcher =
+            StageWatcher::start(aerospace, watched(SAFARI_ON_1), files.stage.clone()).unwrap();
+        let (inputs, receiver) = mpsc::channel();
+        let _server = ControlServer::start(&lock, &files.socket, inputs).unwrap();
 
-        let bursts: Vec<_> = bursts(Box::new(events), Duration::from_millis(50)).collect();
+        let client_files = files.clone();
+        let client = std::thread::spawn(move || client::send(&client_files, &Request::Stop));
+        let exit = watcher
+            .run("work", Wakeups::new(receiver, QUIET_PERIOD))
+            .unwrap();
 
-        assert_eq!(bursts.len(), 2);
-        assert!(bursts.iter().all(Result::is_ok));
+        assert_eq!(exit, Exit::Stopped);
+        assert_eq!(client.join().unwrap().unwrap(), Response::Stopped);
+        let _ = fs::remove_dir_all(dir);
     }
 }
