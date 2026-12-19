@@ -6,4 +6,5 @@ mod stop;
 mod watched_stage;
 
 pub use command::WatchCommandHandler;
+pub use status::StatusCommandHandler;
 pub use stop::StopCommandHandler;
