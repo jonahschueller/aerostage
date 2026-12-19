@@ -33,6 +33,7 @@ AeroStage saves named **stages**: snapshots of which windows belong on which Aer
 aerostage capture work
 aerostage restore work
 aerostage watch work
+aerostage stop work
 aerostage list
 aerostage show work
 ```
@@ -40,6 +41,7 @@ aerostage show work
 - `capture [stage]` saves the current workspace arrangement. Omit the stage name to use the default stage. Use `--stdout` to print the stage instead of saving it.
 - `restore [stage]` restores a saved arrangement. Windows AeroStage cannot match are left where they are.
 - `watch [stage]` restores a stage, then keeps it in sync with AeroSpace while it runs.
+- `stop [stage]` stops the watch for a stage.
 - `list` shows the saved stages. Add `--json` for JSON output.
 - `show [stage]` prints a stage without restoring it.
 
@@ -111,6 +113,8 @@ Restores `work.toml` once, then keeps running and updates the stage file when it
 after-startup-command = ['exec-and-forget aerostage watch']
 ```
 
+Stop it with `aerostage stop work`, or `aerostage stop` for the default stage. Watch saves the stage once more before it exits, and `stop` returns once the watch has exited, so `aerostage stop && aerostage watch` restarts it. Stopping a stage that isn't watched only prints a notice.
+
 Watch only manages the windows the stage describes. Each entry in the stage is either bound to a live window or waiting for one:
 
 - When a bound window moves to another workspace, the stage follows it.
@@ -125,10 +129,9 @@ Watch keeps your edits:
 
 Limits:
 
-- Only one watch can run per stage. While it runs, `capture` refuses to write that stage; `capture --stdout` still works.
+- Only one watch can run per stage. While it runs, `capture` refuses to write that stage; `capture --stdout` still works. A running watch keeps a lock file and a control socket for its stage in `~/Library/Application Support/aerostage/run`.
 - Watch never adds windows to the stage. To add new ones, stop watch, capture the stage again, and start watch again.
 - Watch reads the stage file only when it starts. Edits made while it runs are overwritten by its next save, and saving drops comments from the file.
-- There is no stop command. Quit it with `pkill -f "aerostage watch"`.
 
 ## Stage files
 
