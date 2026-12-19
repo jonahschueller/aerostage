@@ -52,6 +52,7 @@ fn stop(files: &RunFiles) -> Result<Outcome> {
         }
         Ok(Response::Error { message }) => bail!("the watch refused to stop: {message}"),
         Err(ControlError::NotWatched { .. }) => Ok(Outcome::NotWatched),
+        Ok(other) => bail!("unexpected reply to stop: {other:?}"),
         Err(err) => Err(err.into()),
     }
 }

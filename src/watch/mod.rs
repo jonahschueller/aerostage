@@ -1,6 +1,7 @@
 mod command;
 mod control;
 mod input;
+mod status;
 mod stop;
 mod watched_stage;
 

@@ -2,16 +2,20 @@ use std::io::{self, BufRead, Write};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::watch::status::EntryStatus;
+
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Request {
     Stop,
+    Status,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Response {
     Stopped,
+    Status { entries: Vec<EntryStatus> },
     Error { message: String },
 }
 
@@ -43,6 +47,10 @@ mod tests {
     fn messages_are_one_json_object_per_line() {
         assert_eq!(wire(&Request::Stop), "{\"command\":\"stop\"}\n");
         assert_eq!(wire(&Response::Stopped), "{\"result\":\"stopped\"}\n");
+        assert_eq!(
+            wire(&Response::Status { entries: vec![] }),
+            "{\"result\":\"status\",\"entries\":[]}\n"
+        );
         assert_eq!(
             wire(&Response::Error {
                 message: "nope".into()
