@@ -136,13 +136,13 @@ WORKSPACE    | APP    | TITLE | STATE
 
 How watch behaves:
 
-- It only manages the windows in the stage and never adds new ones. To add windows, capture the stage again.
+- It only manages the windows in the stage and never adds new ones. To add windows, run `aerostage capture work --reload`.
 - When a window moves, the stage follows. When it closes, its entry stays, so quitting apps or shutting down keeps the stage intact.
 - A newly opened window that fits a waiting entry is moved to that entry's workspace.
 - Titles you edited by hand are kept.
 - If you edit the stage file while watch runs, watch stops saving it until you run `watch reload`, so your edits are never overwritten. Reload applies the file as if watch had just started.
 - Saving drops comments from the stage file.
-- One watch runs per stage, and `capture` won't overwrite a watched stage.
+- One watch runs per stage. `capture` refuses a watched stage unless you pass `--reload`, which captures it and reloads the watch.
 
 ## Stage files
 
