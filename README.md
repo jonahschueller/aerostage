@@ -128,7 +128,7 @@ WORKSPACE    | APP    | TITLE | STATE
 2            | Zed    |       | waiting
 ```
 
-`--json` prints the same entries, plus `"watched": false` when no watch runs for the stage.
+`--json` prints the same entries, plus `"watched": false` when no watch runs for the stage and `"file_edited": true` when the stage file was edited while watching.
 
 `aerostage watch start work` is the long form of `aerostage watch work`. Use it to watch a stage named like a subcommand, such as `stop`.
 
@@ -143,12 +143,13 @@ Watch keeps your edits:
 - A title is only updated if it was an exact copy of the window title when the window was bound. Titles you edited stay as written.
 - An entry under `@focused` stays `@focused` until its window leaves the workspace `@focused` stood for.
 - A workspace's `layout` is updated only if the stage already sets one and a bound window is on that workspace.
+- If you edit the stage file while watch runs, watch stops saving it, so your edit is never overwritten. `watch status` and the log show that the file was edited. Restart the watch to apply your edits. Until then, window moves are not saved.
 
 Limits:
 
 - Only one watch can run per stage. While it runs, `capture` refuses to write that stage; `capture --stdout` still works.
 - Watch never adds windows to the stage. To add new ones, stop watch, capture the stage again, and start watch again.
-- Watch reads the stage file only when it starts. Edits made while it runs are overwritten by its next save, and saving drops comments from the file.
+- Watch reads the stage file only when it starts. Saving drops comments from the file.
 
 ## Stage files
 
