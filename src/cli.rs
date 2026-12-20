@@ -8,7 +8,7 @@ use crate::{
     config::Config,
     restore::RestoreCommandHandler,
     stage::commands::{StageListCommandHandler, StageShowCommandHandler},
-    watch::{StatusCommandHandler, StopCommandHandler, WatchCommandHandler},
+    watch::{ReloadCommandHandler, StatusCommandHandler, StopCommandHandler, WatchCommandHandler},
 };
 
 pub trait CommandHandler {
@@ -66,6 +66,7 @@ pub enum WatchCommand {
     Start(WatchStageArgs),
     Stop(WatchStageArgs),
     Status(WatchStatusArgs),
+    Reload(WatchStageArgs),
 }
 
 #[derive(Args, Debug)]
@@ -110,6 +111,9 @@ impl WatchArgs {
                 stage: args.stage,
                 json_output: args.json,
             }),
+            Some(WatchCommand::Reload(args)) => {
+                Box::new(ReloadCommandHandler { stage: args.stage })
+            }
         }
     }
 }
@@ -164,6 +168,10 @@ impl Commands {
                 command: Some(WatchCommand::Status(_)),
                 ..
             }) => "watch status",
+            Self::Watch(WatchArgs {
+                command: Some(WatchCommand::Reload(_)),
+                ..
+            }) => "watch reload",
             Self::Watch(_) => "watch",
             Self::List(_) => "list",
             Self::Show(_) => "show",
@@ -286,6 +294,18 @@ mod tests {
                 assert!(args.json);
             }
             other => panic!("expected watch status, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn watch_reload_takes_an_optional_stage() {
+        match watch_args(&["reload"]).command {
+            Some(WatchCommand::Reload(args)) => assert!(args.stage.is_none()),
+            other => panic!("expected watch reload, got {other:?}"),
+        }
+        match watch_args(&["reload", "work"]).command {
+            Some(WatchCommand::Reload(args)) => assert_eq!(args.stage.as_deref(), Some("work")),
+            other => panic!("expected watch reload, got {other:?}"),
         }
     }
 

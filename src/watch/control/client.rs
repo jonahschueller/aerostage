@@ -14,6 +14,8 @@ use crate::{
 
 // Longer than the server's, because a stop syncs before it replies.
 const TIMEOUT: Duration = Duration::from_secs(5);
+// A reload replies only after a full restore.
+const RELOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Error, Debug)]
 pub enum ControlError {
@@ -59,7 +61,13 @@ pub fn send(files: &RunFiles, request: &Request) -> Result<Response, ControlErro
             });
         }
     };
-    stream.set_read_timeout(Some(TIMEOUT)).map_err(io_error)?;
+    let read_timeout = match request {
+        Request::Reload => RELOAD_TIMEOUT,
+        Request::Stop | Request::Status => TIMEOUT,
+    };
+    stream
+        .set_read_timeout(Some(read_timeout))
+        .map_err(io_error)?;
     stream.set_write_timeout(Some(TIMEOUT)).map_err(io_error)?;
 
     write_message(&mut &stream, request).map_err(io_error)?;

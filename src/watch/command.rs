@@ -79,15 +79,8 @@ struct StageWatcher {
 }
 
 impl StageWatcher {
-    /// Restores the stage once and binds the entries whose window was matched.
-    fn start(
-        aerospace: Aerospace,
-        mut stage: WatchedStage,
-        file: GuardedStageFile,
-    ) -> Result<Self> {
-        let focused = focused_workspace(&aerospace, &stage)?;
-        stage.restore(&aerospace, focused.as_deref())?;
-
+    fn start(aerospace: Aerospace, stage: WatchedStage, file: GuardedStageFile) -> Result<Self> {
+        let stage = restored(&aerospace, stage)?;
         Ok(Self {
             aerospace,
             stage,
@@ -110,6 +103,9 @@ impl StageWatcher {
                     let _ = reply.send(Response::Stopped);
                     return Ok(Exit::Stopped);
                 }
+                Wakeup::Control(Request::Reload, reply) => {
+                    let _ = reply.send(self.reload_and_report(stage_name));
+                }
                 Wakeup::Control(Request::Status, reply) => {
                     let entries = self.stage.entries().iter().map(EntryStatus::from);
                     let _ = reply.send(Response::Status {
@@ -120,6 +116,34 @@ impl StageWatcher {
             }
         }
         Ok(Exit::EventsEnded)
+    }
+
+    fn reload_and_report(&mut self, stage_name: &str) -> Response {
+        match self.reload() {
+            Ok(()) => {
+                let (bound, total) = self.bound_entries();
+                info!("reloaded stage '{stage_name}': bound {bound}/{total} entries");
+                Response::Reloaded { bound, total }
+            }
+            Err(err) => {
+                error!("Failed to reload stage '{stage_name}': {err:#}");
+                Response::Error {
+                    message: format!("{err:#}"),
+                }
+            }
+        }
+    }
+
+    /// Starts over from the stage file, like a restart that keeps the lock,
+    /// the control socket and the AeroSpace subscription. The running state
+    /// is kept if the file can't be loaded.
+    fn reload(&mut self) -> Result<()> {
+        let (stage_file, text) = StageRepository::load_with_text(self.file.path())?;
+        self.stage = restored(&self.aerospace, WatchedStage::from(stage_file.stage))?;
+        self.file = GuardedStageFile::new(stage_file.path, text);
+        self.edited = false;
+        self.unsaved = false;
+        Ok(())
     }
 
     fn sync_and_report(&mut self, stage_name: &str) {
@@ -156,8 +180,8 @@ impl StageWatcher {
         let edited = self.file.is_edited();
         let path = self.file.path().display();
         if edited && !self.edited {
-            warn!("{path} was edited; watch stops saving it until it restarts");
-            eprintln!("{path} was edited; watch stops saving it until it restarts");
+            warn!("{path} was edited; watch stops saving it until it is reloaded");
+            eprintln!("{path} was edited; watch stops saving it until it is reloaded");
         } else if !edited && self.edited {
             info!("{path} matches watch again; saving resumes");
         }
@@ -210,6 +234,13 @@ fn log_move(window_move: &WindowMove, windows: &[AerospaceWindow]) {
         "bound {} \"{}\", moving it to workspace {}",
         window.app_name, window.window_title, window_move.workspace
     );
+}
+
+/// Restores the stage and binds the entries whose window was matched.
+fn restored(aerospace: &Aerospace, mut stage: WatchedStage) -> Result<WatchedStage> {
+    let focused = focused_workspace(aerospace, &stage)?;
+    stage.restore(aerospace, focused.as_deref())?;
+    Ok(stage)
 }
 
 fn focused_workspace(aerospace: &Aerospace, stage: &WatchedStage) -> Result<Option<String>> {
@@ -341,6 +372,66 @@ app = "Slack"
         watcher.sync().unwrap();
 
         assert_ne!(fs::read_to_string(&path).unwrap(), SAFARI_ON_1);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    fn send(watcher: &mut StageWatcher, request: Request) -> Response {
+        let (reply, replies) = mpsc::channel();
+        watcher
+            .run("work", [Ok(Wakeup::Control(request, reply))].into_iter())
+            .unwrap();
+        replies.try_recv().unwrap()
+    }
+
+    #[test]
+    fn reload_applies_the_edited_stage_and_saves_again() {
+        let path = temp_stage_file("reload", SAFARI_ON_1);
+        // The mock ignores moves, so Safari stays on "1" whatever the stage says.
+        let aerospace = Aerospace::mock_with_windows(vec![
+            window(10, "Safari", "Docs", "1"),
+            window(11, "Zed", "main.rs", "1"),
+        ]);
+        let mut watcher =
+            StageWatcher::start(aerospace, watched(SAFARI_ON_1), guarded(&path)).unwrap();
+        fs::write(
+            &path,
+            SAFARI_ON_1.replace("name = \"1\"", "name = \"2\"")
+                + "\n[[workspace.window]]\napp = \"Zed\"\n",
+        )
+        .unwrap();
+
+        let response = send(&mut watcher, Request::Reload);
+
+        assert_eq!(response, Response::Reloaded { bound: 2, total: 2 });
+        let workspaces: Vec<_> = watcher
+            .stage
+            .entries()
+            .iter()
+            .map(|entry| entry.binding.as_ref().unwrap().workspace.clone())
+            .collect();
+        assert_eq!(workspaces, ["2", "2"]);
+
+        watcher.sync().unwrap();
+        assert!(!watcher.file.is_edited());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn reload_keeps_the_running_state_when_the_file_does_not_parse() {
+        let path = temp_stage_file("reload-broken", SAFARI_ON_1);
+        let aerospace = Aerospace::mock_with_windows(vec![window(10, "Safari", "Docs", "1")]);
+        let mut watcher =
+            StageWatcher::start(aerospace, watched(SAFARI_ON_1), guarded(&path)).unwrap();
+        fs::write(&path, "[[workspace").unwrap();
+
+        let response = send(&mut watcher, Request::Reload);
+
+        let Response::Error { message } = response else {
+            panic!("expected an error, got {response:?}");
+        };
+        assert!(message.contains("failed to parse"), "{message}");
+        assert!(watcher.stage.entries()[0].binding.is_some());
+        assert!(watcher.file.is_edited());
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 

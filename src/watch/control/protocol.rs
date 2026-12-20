@@ -9,12 +9,17 @@ use crate::watch::status::EntryStatus;
 pub enum Request {
     Stop,
     Status,
+    Reload,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Response {
     Stopped,
+    Reloaded {
+        bound: usize,
+        total: usize,
+    },
     Status {
         entries: Vec<EntryStatus>,
         #[serde(default)]
