@@ -42,6 +42,10 @@ pub struct CaptureArgs {
 
     #[arg(long, action = clap::ArgAction::SetTrue, conflicts_with = "output")]
     pub stdout: bool,
+
+    /// Capture a watched stage too, and reload its watch.
+    #[arg(long, action = clap::ArgAction::SetTrue, conflicts_with = "stdout")]
+    pub reload: bool,
 }
 
 #[derive(Args, Debug)]
@@ -126,6 +130,7 @@ impl From<CaptureArgs> for CaptureCommandHandler {
             workspaces: args.workspaces,
             default_workspace: args.default_workspace,
             stdout_output: args.stdout,
+            reload: args.reload,
         }
     }
 }
@@ -231,6 +236,19 @@ mod tests {
         };
 
         assert!(error.to_string().contains("cannot be used"));
+    }
+
+    #[test]
+    fn capture_reload_conflicts_with_stdout() {
+        assert!(Cli::try_parse_from(["aerostage", "capture", "--stdout", "--reload"]).is_err());
+
+        match Cli::try_parse_from(["aerostage", "capture", "work", "--reload"])
+            .unwrap()
+            .command
+        {
+            Commands::Capture(args) => assert!(args.reload),
+            _ => panic!("expected capture command"),
+        }
     }
 
     #[test]
