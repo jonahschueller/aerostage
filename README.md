@@ -34,6 +34,7 @@ aerostage capture work
 aerostage restore work
 aerostage watch work
 aerostage watch status work
+aerostage watch reload work
 aerostage watch stop work
 aerostage list
 aerostage show work
@@ -43,6 +44,7 @@ aerostage show work
 - `restore [stage]` restores a saved arrangement. Windows AeroStage cannot match are left where they are.
 - `watch [stage]` restores a stage, then keeps it in sync with AeroSpace while it runs. `watch start [stage]` is the same.
 - `watch status [stage]` shows which entries of a watched stage are bound to a window. Add `--json` for JSON output.
+- `watch reload [stage]` applies edits made to the stage file while watch runs.
 - `watch stop [stage]` stops the watch for a stage.
 - `list` shows the saved stages. Add `--json` for JSON output.
 - `show [stage]` prints a stage without restoring it.
@@ -143,13 +145,15 @@ Watch keeps your edits:
 - A title is only updated if it was an exact copy of the window title when the window was bound. Titles you edited stay as written.
 - An entry under `@focused` stays `@focused` until its window leaves the workspace `@focused` stood for.
 - A workspace's `layout` is updated only if the stage already sets one and a bound window is on that workspace.
-- If you edit the stage file while watch runs, watch stops saving it, so your edit is never overwritten. `watch status` and the log show that the file was edited. Restart the watch to apply your edits. Until then, window moves are not saved.
+- If you edit the stage file while watch runs, watch stops saving it, so your edit is never overwritten. `watch status` and the log show that the file was edited. Run `aerostage watch reload` to apply your edits. Until then, window moves are not saved.
+
+`aerostage watch reload work` works like a restart that keeps the watch running: watch reads the stage file again and restores it exactly as at startup, including layouts and `default_workspace`. Windows of `@focused` entries move to the workspace that has focus when you reload. If the file doesn't parse, reload prints the error and watch keeps running with the stage it had.
 
 Limits:
 
 - Only one watch can run per stage. While it runs, `capture` refuses to write that stage; `capture --stdout` still works.
 - Watch never adds windows to the stage. To add new ones, stop watch, capture the stage again, and start watch again.
-- Watch reads the stage file only when it starts. Saving drops comments from the file.
+- Watch reads the stage file only when it starts or reloads. Saving drops comments from the file.
 
 ## Stage files
 

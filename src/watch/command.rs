@@ -180,8 +180,8 @@ impl StageWatcher {
         let edited = self.file.is_edited();
         let path = self.file.path().display();
         if edited && !self.edited {
-            warn!("{path} was edited; watch stops saving it until it restarts");
-            eprintln!("{path} was edited; watch stops saving it until it restarts");
+            warn!("{path} was edited; watch stops saving it until it is reloaded");
+            eprintln!("{path} was edited; watch stops saving it until it is reloaded");
         } else if !edited && self.edited {
             info!("{path} matches watch again; saving resumes");
         }

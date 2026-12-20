@@ -98,7 +98,7 @@ fn render(stage_name: &str, watching: &Watching) -> Result<String> {
     if watching.file_edited {
         output.push_str(
             "The stage file was edited while watching. Watch no longer saves it; \
-             restart the watch to apply your edits.\n",
+             run `aerostage watch reload` to apply your edits.\n",
         );
     }
     if entries.is_empty() {
@@ -280,7 +280,7 @@ mod tests {
             render("work", &watching(vec![], true)).unwrap(),
             "Stage 'work' is watched: 0 of 0 entries bound.\n\
              The stage file was edited while watching. Watch no longer saves it; \
-             restart the watch to apply your edits.\n"
+             run `aerostage watch reload` to apply your edits.\n"
         );
     }
 
