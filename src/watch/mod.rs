@@ -1,5 +1,6 @@
 mod command;
 mod control;
+mod guarded_file;
 mod input;
 mod status;
 mod stop;

@@ -1,7 +1,7 @@
-use std::{path::PathBuf, sync::mpsc, time::Duration};
+use std::{sync::mpsc, time::Duration};
 
 use anyhow::{Context, Result};
-use log::{debug, error, info};
+use log::{debug, error, info, warn};
 
 use crate::{
     aerospace::{Aerospace, AerospaceWindow},
@@ -10,6 +10,7 @@ use crate::{
     stage::{lock::StageLock, repository::StageRepository, run_files::RunFiles},
     watch::{
         control::{ControlServer, Request, Response},
+        guarded_file::{GuardedStageFile, Save},
         input::{Wakeup, Wakeups, forward_events},
         status::EntryStatus,
         watched_stage::{WatchedStage, WindowMove},
@@ -27,7 +28,7 @@ impl CommandHandler for WatchCommandHandler {
         let stage_name = config.resolve_stage_name(self.stage.as_deref());
         let run_files = RunFiles::for_stage(config, &config.stage_directory.join(stage_name))?;
         let lock = StageLock::try_acquire(&run_files)?;
-        let stage_file = StageRepository::load_from_relative_path(config, stage_name)
+        let (stage_file, text) = StageRepository::load_with_text(&run_files.stage)
             .context("Failed to load stage from file.")?;
         info!(
             "watching stage '{stage_name}' ({})",
@@ -39,18 +40,18 @@ impl CommandHandler for WatchCommandHandler {
         let events = aerospace
             .subscribe()
             .context("Failed to subscribe to AeroSpace events.")?;
+        let (inputs, receiver) = mpsc::channel();
+        let _server = ControlServer::start(&lock, &run_files.socket, inputs.clone())?;
 
         let mut watcher = StageWatcher::start(
             aerospace,
             WatchedStage::from(stage_file.stage),
-            stage_file.path,
+            GuardedStageFile::new(stage_file.path, text),
         )
         .with_context(|| format!("Failed to restore stage '{stage_name}'"))?;
         let (bound, total) = watcher.bound_entries();
         info!("restored stage '{stage_name}': bound {bound}/{total} entries");
 
-        let (inputs, receiver) = mpsc::channel();
-        let _server = ControlServer::start(&lock, &run_files.socket, inputs.clone())?;
         forward_events(events, inputs);
 
         match watcher.run(stage_name, Wakeups::new(receiver, QUIET_PERIOD))? {
@@ -72,19 +73,27 @@ enum Exit {
 struct StageWatcher {
     aerospace: Aerospace,
     stage: WatchedStage,
-    path: PathBuf,
+    file: GuardedStageFile,
+    edited: bool,
+    unsaved: bool,
 }
 
 impl StageWatcher {
     /// Restores the stage once and binds the entries whose window was matched.
-    fn start(aerospace: Aerospace, mut stage: WatchedStage, path: PathBuf) -> Result<Self> {
+    fn start(
+        aerospace: Aerospace,
+        mut stage: WatchedStage,
+        file: GuardedStageFile,
+    ) -> Result<Self> {
         let focused = focused_workspace(&aerospace, &stage)?;
         stage.restore(&aerospace, focused.as_deref())?;
 
         Ok(Self {
             aerospace,
             stage,
-            path,
+            file,
+            edited: false,
+            unsaved: false,
         })
     }
 
@@ -105,6 +114,7 @@ impl StageWatcher {
                     let entries = self.stage.entries().iter().map(EntryStatus::from);
                     let _ = reply.send(Response::Status {
                         entries: entries.collect(),
+                        file_edited: self.file.is_edited(),
                     });
                 }
             }
@@ -131,13 +141,27 @@ impl StageWatcher {
         }
         self.apply(&moves)?;
 
-        if changed {
-            StageRepository::save_to_file(&self.stage.to_stage(), &self.path)?;
-            info!("saved {}", self.path.display());
+        self.unsaved |= changed;
+        self.notice_edit();
+        if self.unsaved && self.file.save(&self.stage.to_stage())? == Save::Saved {
+            self.unsaved = false;
+            info!("saved {}", self.file.path().display());
         }
         let (bound, total) = self.bound_entries();
         debug!("synced: bound {bound}/{total} entries");
         Ok(())
+    }
+
+    fn notice_edit(&mut self) {
+        let edited = self.file.is_edited();
+        let path = self.file.path().display();
+        if edited && !self.edited {
+            warn!("{path} was edited; watch stops saving it until it restarts");
+            eprintln!("{path} was edited; watch stops saving it until it restarts");
+        } else if !edited && self.edited {
+            info!("{path} matches watch again; saving resumes");
+        }
+        self.edited = edited;
     }
 
     fn bound_entries(&self) -> (usize, usize) {
@@ -201,7 +225,10 @@ fn focused_workspace(aerospace: &Aerospace, stage: &WatchedStage) -> Result<Opti
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+    };
 
     use super::*;
     use crate::{
@@ -219,6 +246,11 @@ mod tests {
             .with_app_name(app)
             .with_window_title(title)
             .with_workspace(workspace)
+    }
+
+    fn guarded(path: &Path) -> GuardedStageFile {
+        let known = fs::read_to_string(path).unwrap_or_default();
+        GuardedStageFile::new(path.to_path_buf(), known)
     }
 
     fn temp_stage_file(name: &str, content: &str) -> PathBuf {
@@ -253,7 +285,7 @@ app = "Slack"
         );
         let aerospace = Aerospace::mock_with_windows(vec![window(12, "Slack", "General", "4")]);
 
-        let watcher = StageWatcher::start(aerospace, stage, PathBuf::new()).unwrap();
+        let watcher = StageWatcher::start(aerospace, stage, guarded(Path::new(""))).unwrap();
 
         let binding = watcher.stage.entries()[0].binding.as_ref().unwrap();
         assert_eq!(binding.window_id, 12);
@@ -266,7 +298,7 @@ app = "Slack"
         // The mock ignores moves, so the window stays on "3" after the restore.
         let aerospace = Aerospace::mock_with_windows(vec![window(10, "Safari", "Docs", "3")]);
         let mut watcher =
-            StageWatcher::start(aerospace, watched(SAFARI_ON_1), path.clone()).unwrap();
+            StageWatcher::start(aerospace, watched(SAFARI_ON_1), guarded(&path)).unwrap();
 
         watcher.sync().unwrap();
 
@@ -282,11 +314,42 @@ app = "Slack"
     }
 
     #[test]
+    fn sync_keeps_an_edit_made_while_watching() {
+        let path = temp_stage_file("edited", SAFARI_ON_1);
+        let aerospace = Aerospace::mock_with_windows(vec![window(10, "Safari", "Docs", "3")]);
+        let mut watcher =
+            StageWatcher::start(aerospace, watched(SAFARI_ON_1), guarded(&path)).unwrap();
+        let edit = SAFARI_ON_1.replace("Docs", "Mail");
+        fs::write(&path, &edit).unwrap();
+
+        watcher.sync().unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), edit);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn sync_saves_changes_held_back_by_an_undone_edit() {
+        let path = temp_stage_file("undone", SAFARI_ON_1);
+        let aerospace = Aerospace::mock_with_windows(vec![window(10, "Safari", "Docs", "3")]);
+        let mut watcher =
+            StageWatcher::start(aerospace, watched(SAFARI_ON_1), guarded(&path)).unwrap();
+        fs::write(&path, "# edit\n").unwrap();
+        watcher.sync().unwrap();
+        fs::write(&path, SAFARI_ON_1).unwrap();
+
+        watcher.sync().unwrap();
+
+        assert_ne!(fs::read_to_string(&path).unwrap(), SAFARI_ON_1);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
     fn stop_saves_pending_changes_and_replies_before_exiting() {
         let path = temp_stage_file("stop", SAFARI_ON_1);
         let aerospace = Aerospace::mock_with_windows(vec![window(10, "Safari", "Docs", "3")]);
         let mut watcher =
-            StageWatcher::start(aerospace, watched(SAFARI_ON_1), path.clone()).unwrap();
+            StageWatcher::start(aerospace, watched(SAFARI_ON_1), guarded(&path)).unwrap();
         let (reply, replies) = mpsc::channel();
         let wakeups = [Ok(Wakeup::Control(Request::Stop, reply)), Ok(Wakeup::Burst)];
 
@@ -311,7 +374,8 @@ app = "Safari"
 app = "Zed"
 "#;
         let aerospace = Aerospace::mock_with_windows(vec![window(10, "Safari", "Docs", "1")]);
-        let mut watcher = StageWatcher::start(aerospace, watched(stage), PathBuf::new()).unwrap();
+        let mut watcher =
+            StageWatcher::start(aerospace, watched(stage), guarded(Path::new(""))).unwrap();
         let (reply, replies) = mpsc::channel();
 
         let exit = watcher
@@ -322,7 +386,7 @@ app = "Zed"
             .unwrap();
 
         assert_eq!(exit, Exit::EventsEnded);
-        let Response::Status { entries } = replies.try_recv().unwrap() else {
+        let Response::Status { entries, .. } = replies.try_recv().unwrap() else {
             panic!("expected a status response");
         };
         let states: Vec<_> = entries.into_iter().map(|entry| entry.state).collect();
@@ -342,7 +406,7 @@ app = "Zed"
         let path = temp_stage_file("unchanged", SAFARI_ON_1);
         let aerospace = Aerospace::mock_with_windows(vec![window(10, "Safari", "Docs", "1")]);
         let mut watcher =
-            StageWatcher::start(aerospace, watched(SAFARI_ON_1), path.clone()).unwrap();
+            StageWatcher::start(aerospace, watched(SAFARI_ON_1), guarded(&path)).unwrap();
 
         watcher.sync().unwrap();
 
@@ -364,7 +428,7 @@ app = "Zed"
         let lock = StageLock::try_acquire(&files).unwrap();
         let aerospace = Aerospace::mock_with_windows(vec![window(10, "Safari", "Docs", "1")]);
         let mut watcher =
-            StageWatcher::start(aerospace, watched(SAFARI_ON_1), files.stage.clone()).unwrap();
+            StageWatcher::start(aerospace, watched(SAFARI_ON_1), guarded(&files.stage)).unwrap();
         let (inputs, receiver) = mpsc::channel();
         let _server = ControlServer::start(&lock, &files.socket, inputs).unwrap();
 
