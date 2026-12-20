@@ -121,13 +121,15 @@ impl StageRepository {
                 source,
             })?;
 
-        let stage: UnresolvedStage =
-            toml::from_str(&content).map_err(|source| StageRepositoryError::Deserialize {
-                path: path.clone(),
-                source,
-            })?;
-
+        let stage = Self::parse_text(&content, &path)?;
         Ok((StageFile { path, stage }, content))
+    }
+
+    pub fn parse_text(content: &str, path: &Path) -> Result<UnresolvedStage> {
+        toml::from_str(content).map_err(|source| StageRepositoryError::Deserialize {
+            path: path.to_path_buf(),
+            source,
+        })
     }
 
     pub fn load_from_relative_path(config: &Config, stage_name: &str) -> Result<StageFile> {

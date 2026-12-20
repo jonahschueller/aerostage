@@ -10,6 +10,7 @@ pub enum Request {
     Stop,
     Status,
     Reload,
+    Replace { content: String },
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
