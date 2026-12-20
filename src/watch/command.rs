@@ -11,6 +11,7 @@ use crate::{
     watch::{
         control::{ControlServer, Request, Response},
         input::{Wakeup, Wakeups, forward_events},
+        status::EntryStatus,
         watched_stage::{WatchedStage, WindowMove},
     },
 };
@@ -99,6 +100,12 @@ impl StageWatcher {
                     self.sync_and_report(stage_name);
                     let _ = reply.send(Response::Stopped);
                     return Ok(Exit::Stopped);
+                }
+                Wakeup::Control(Request::Status, reply) => {
+                    let entries = self.stage.entries().iter().map(EntryStatus::from);
+                    let _ = reply.send(Response::Status {
+                        entries: entries.collect(),
+                    });
                 }
             }
         }
@@ -197,7 +204,10 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::{stage::UnresolvedStage, watch::control::client};
+    use crate::{
+        stage::UnresolvedStage,
+        watch::{control::client, status::EntryState},
+    };
 
     fn watched(toml: &str) -> WatchedStage {
         WatchedStage::from(toml::from_str::<UnresolvedStage>(toml).unwrap())
@@ -286,6 +296,45 @@ app = "Slack"
         assert_eq!(replies.try_recv().unwrap(), Response::Stopped);
         assert_ne!(fs::read_to_string(&path).unwrap(), SAFARI_ON_1);
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn status_reports_bound_and_waiting_entries() {
+        let stage = r#"
+[[workspace]]
+name = "1"
+
+[[workspace.window]]
+app = "Safari"
+
+[[workspace.window]]
+app = "Zed"
+"#;
+        let aerospace = Aerospace::mock_with_windows(vec![window(10, "Safari", "Docs", "1")]);
+        let mut watcher = StageWatcher::start(aerospace, watched(stage), PathBuf::new()).unwrap();
+        let (reply, replies) = mpsc::channel();
+
+        let exit = watcher
+            .run(
+                "work",
+                [Ok(Wakeup::Control(Request::Status, reply))].into_iter(),
+            )
+            .unwrap();
+
+        assert_eq!(exit, Exit::EventsEnded);
+        let Response::Status { entries } = replies.try_recv().unwrap() else {
+            panic!("expected a status response");
+        };
+        let states: Vec<_> = entries.into_iter().map(|entry| entry.state).collect();
+        assert_eq!(
+            states,
+            [
+                EntryState::Bound {
+                    window_workspace: "1".into()
+                },
+                EntryState::Waiting
+            ]
+        );
     }
 
     #[test]

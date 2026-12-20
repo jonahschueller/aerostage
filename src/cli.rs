@@ -8,7 +8,7 @@ use crate::{
     config::Config,
     restore::RestoreCommandHandler,
     stage::commands::{StageListCommandHandler, StageShowCommandHandler},
-    watch::{StopCommandHandler, WatchCommandHandler},
+    watch::{StatusCommandHandler, StopCommandHandler, WatchCommandHandler},
 };
 
 pub trait CommandHandler {
@@ -65,11 +65,19 @@ pub struct WatchArgs {
 pub enum WatchCommand {
     Start(WatchStageArgs),
     Stop(WatchStageArgs),
+    Status(WatchStatusArgs),
 }
 
 #[derive(Args, Debug)]
 pub struct WatchStageArgs {
     pub stage: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct WatchStatusArgs {
+    pub stage: Option<String>,
+    #[arg(long, action = clap::ArgAction::SetTrue)]
+    pub json: bool,
 }
 
 #[derive(Args, Debug)]
@@ -98,6 +106,10 @@ impl WatchArgs {
             None => Box::new(WatchCommandHandler { stage: self.stage }),
             Some(WatchCommand::Start(args)) => Box::new(WatchCommandHandler { stage: args.stage }),
             Some(WatchCommand::Stop(args)) => Box::new(StopCommandHandler { stage: args.stage }),
+            Some(WatchCommand::Status(args)) => Box::new(StatusCommandHandler {
+                stage: args.stage,
+                json_output: args.json,
+            }),
         }
     }
 }
@@ -148,6 +160,10 @@ impl Commands {
                 command: Some(WatchCommand::Stop(_)),
                 ..
             }) => "watch stop",
+            Self::Watch(WatchArgs {
+                command: Some(WatchCommand::Status(_)),
+                ..
+            }) => "watch status",
             Self::Watch(_) => "watch",
             Self::List(_) => "list",
             Self::Show(_) => "show",
@@ -252,6 +268,24 @@ mod tests {
         match watch_args(&["stop", "work"]).command {
             Some(WatchCommand::Stop(args)) => assert_eq!(args.stage.as_deref(), Some("work")),
             other => panic!("expected watch stop, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn watch_status_takes_an_optional_stage_and_json() {
+        match watch_args(&["status"]).command {
+            Some(WatchCommand::Status(args)) => {
+                assert!(args.stage.is_none());
+                assert!(!args.json);
+            }
+            other => panic!("expected watch status, got {other:?}"),
+        }
+        match watch_args(&["status", "work", "--json"]).command {
+            Some(WatchCommand::Status(args)) => {
+                assert_eq!(args.stage.as_deref(), Some("work"));
+                assert!(args.json);
+            }
+            other => panic!("expected watch status, got {other:?}"),
         }
     }
 
