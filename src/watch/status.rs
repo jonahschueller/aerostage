@@ -27,19 +27,25 @@ impl CommandHandler for StatusCommandHandler {
     fn run_command(&self, config: &Config) -> Result<()> {
         let stage_name = config.resolve_stage_name(self.stage.as_deref());
         let files = RunFiles::for_stage(config, &config.stage_directory.join(stage_name))?;
-        let entries = query(&files)?;
+        let watching = query(&files)?;
 
         if self.json_output {
             let output = StatusOutput {
                 stage: stage_name,
                 path: &files.stage,
-                watched: entries.is_some(),
-                entries: entries.as_deref().unwrap_or_default(),
+                watched: watching.is_some(),
+                file_edited: watching
+                    .as_ref()
+                    .is_some_and(|watching| watching.file_edited),
+                entries: watching
+                    .as_ref()
+                    .map(|watching| watching.entries.as_slice())
+                    .unwrap_or_default(),
             };
             println!("{}", serde_json::to_string_pretty(&output)?);
         } else {
-            match entries {
-                Some(entries) => print!("{}", render(stage_name, &entries)?),
+            match watching {
+                Some(watching) => print!("{}", render(stage_name, &watching)?),
                 None => println!("Stage '{stage_name}' is not watched."),
             }
         }
@@ -52,12 +58,24 @@ struct StatusOutput<'a> {
     stage: &'a str,
     path: &'a Path,
     watched: bool,
+    file_edited: bool,
     entries: &'a [EntryStatus],
 }
 
-fn query(files: &RunFiles) -> Result<Option<Vec<EntryStatus>>> {
+struct Watching {
+    entries: Vec<EntryStatus>,
+    file_edited: bool,
+}
+
+fn query(files: &RunFiles) -> Result<Option<Watching>> {
     match client::send(files, &Request::Status) {
-        Ok(Response::Status { entries }) => Ok(Some(entries)),
+        Ok(Response::Status {
+            entries,
+            file_edited,
+        }) => Ok(Some(Watching {
+            entries,
+            file_edited,
+        })),
         Ok(Response::Error { message }) => {
             bail!("the watch could not report its status: {message}")
         }
@@ -67,7 +85,8 @@ fn query(files: &RunFiles) -> Result<Option<Vec<EntryStatus>>> {
     }
 }
 
-fn render(stage_name: &str, entries: &[EntryStatus]) -> Result<String> {
+fn render(stage_name: &str, watching: &Watching) -> Result<String> {
+    let entries = &watching.entries;
     let bound = entries
         .iter()
         .filter(|entry| matches!(entry.state, EntryState::Bound { .. }))
@@ -76,6 +95,12 @@ fn render(stage_name: &str, entries: &[EntryStatus]) -> Result<String> {
         "Stage '{stage_name}' is watched: {bound} of {} entries bound.\n",
         entries.len()
     );
+    if watching.file_edited {
+        output.push_str(
+            "The stage file was edited while watching. Watch no longer saves it; \
+             restart the watch to apply your edits.\n",
+        );
+    }
     if entries.is_empty() {
         return Ok(output);
     }
@@ -202,6 +227,13 @@ mod tests {
         }
     }
 
+    fn watching(entries: Vec<EntryStatus>, file_edited: bool) -> Watching {
+        Watching {
+            entries,
+            file_edited,
+        }
+    }
+
     #[test]
     fn render_lists_each_entry_with_its_state() {
         let entries = [
@@ -225,7 +257,7 @@ mod tests {
         ];
 
         assert_eq!(
-            render("work", &entries).unwrap(),
+            render("work", &watching(entries.into(), false)).unwrap(),
             "Stage 'work' is watched: 2 of 3 entries bound.\n\n\
              WORKSPACE    | APP    | TITLE | STATE  \n\
              1            | Safari | Docs  | bound  \n\
@@ -237,8 +269,18 @@ mod tests {
     #[test]
     fn render_of_an_empty_stage_has_no_table() {
         assert_eq!(
-            render("work", &[]).unwrap(),
+            render("work", &watching(vec![], false)).unwrap(),
             "Stage 'work' is watched: 0 of 0 entries bound.\n"
+        );
+    }
+
+    #[test]
+    fn render_tells_that_the_stage_file_was_edited() {
+        assert_eq!(
+            render("work", &watching(vec![], true)).unwrap(),
+            "Stage 'work' is watched: 0 of 0 entries bound.\n\
+             The stage file was edited while watching. Watch no longer saves it; \
+             restart the watch to apply your edits.\n"
         );
     }
 

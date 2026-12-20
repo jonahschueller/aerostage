@@ -15,8 +15,14 @@ pub enum Request {
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Response {
     Stopped,
-    Status { entries: Vec<EntryStatus> },
-    Error { message: String },
+    Status {
+        entries: Vec<EntryStatus>,
+        #[serde(default)]
+        file_edited: bool,
+    },
+    Error {
+        message: String,
+    },
 }
 
 pub fn write_message<T: Serialize>(writer: &mut impl Write, message: &T) -> io::Result<()> {
@@ -48,8 +54,11 @@ mod tests {
         assert_eq!(wire(&Request::Stop), "{\"command\":\"stop\"}\n");
         assert_eq!(wire(&Response::Stopped), "{\"result\":\"stopped\"}\n");
         assert_eq!(
-            wire(&Response::Status { entries: vec![] }),
-            "{\"result\":\"status\",\"entries\":[]}\n"
+            wire(&Response::Status {
+                entries: vec![],
+                file_edited: false
+            }),
+            "{\"result\":\"status\",\"entries\":[],\"file_edited\":false}\n"
         );
         assert_eq!(
             wire(&Response::Error {
@@ -81,6 +90,20 @@ mod tests {
             read_message(&mut "{\"command\":\"stop\",\"all\":true}\n".as_bytes()).unwrap();
 
         assert_eq!(request, Request::Stop);
+    }
+
+    #[test]
+    fn a_status_from_a_watch_without_file_edited_reads_as_unedited() {
+        let response: Response =
+            read_message(&mut "{\"result\":\"status\",\"entries\":[]}\n".as_bytes()).unwrap();
+
+        assert_eq!(
+            response,
+            Response::Status {
+                entries: vec![],
+                file_edited: false
+            }
+        );
     }
 
     #[test]

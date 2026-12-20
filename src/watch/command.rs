@@ -114,6 +114,7 @@ impl StageWatcher {
                     let entries = self.stage.entries().iter().map(EntryStatus::from);
                     let _ = reply.send(Response::Status {
                         entries: entries.collect(),
+                        file_edited: self.file.is_edited(),
                     });
                 }
             }
@@ -385,7 +386,7 @@ app = "Zed"
             .unwrap();
 
         assert_eq!(exit, Exit::EventsEnded);
-        let Response::Status { entries } = replies.try_recv().unwrap() else {
+        let Response::Status { entries, .. } = replies.try_recv().unwrap() else {
             panic!("expected a status response");
         };
         let states: Vec<_> = entries.into_iter().map(|entry| entry.state).collect();
