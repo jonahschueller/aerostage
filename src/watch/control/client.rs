@@ -62,7 +62,7 @@ pub fn send(files: &RunFiles, request: &Request) -> Result<Response, ControlErro
         }
     };
     let read_timeout = match request {
-        Request::Reload => RELOAD_TIMEOUT,
+        Request::Reload | Request::Replace { .. } => RELOAD_TIMEOUT,
         Request::Stop | Request::Status => TIMEOUT,
     };
     stream

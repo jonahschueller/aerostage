@@ -104,7 +104,10 @@ impl StageWatcher {
                     return Ok(Exit::Stopped);
                 }
                 Wakeup::Control(Request::Reload, reply) => {
-                    let _ = reply.send(self.reload_and_report(stage_name));
+                    let _ = reply.send(self.reload_and_report(stage_name, None));
+                }
+                Wakeup::Control(Request::Replace { content }, reply) => {
+                    let _ = reply.send(self.reload_and_report(stage_name, Some(content)));
                 }
                 Wakeup::Control(Request::Status, reply) => {
                     let entries = self.stage.entries().iter().map(EntryStatus::from);
@@ -118,8 +121,8 @@ impl StageWatcher {
         Ok(Exit::EventsEnded)
     }
 
-    fn reload_and_report(&mut self, stage_name: &str) -> Response {
-        match self.reload() {
+    fn reload_and_report(&mut self, stage_name: &str, replacement: Option<String>) -> Response {
+        match self.reload(replacement) {
             Ok(()) => {
                 let (bound, total) = self.bound_entries();
                 info!("reloaded stage '{stage_name}': bound {bound}/{total} entries");
@@ -135,12 +138,25 @@ impl StageWatcher {
     }
 
     /// Starts over from the stage file, like a restart that keeps the lock,
-    /// the control socket and the AeroSpace subscription. The running state
-    /// is kept if the file can't be loaded.
-    fn reload(&mut self) -> Result<()> {
-        let (stage_file, text) = StageRepository::load_with_text(self.file.path())?;
-        self.stage = restored(&self.aerospace, WatchedStage::from(stage_file.stage))?;
-        self.file = GuardedStageFile::new(stage_file.path, text);
+    /// the control socket and the AeroSpace subscription. A replacement is
+    /// written to the file only once it has been restored, so a failure keeps
+    /// both the file and the running state.
+    fn reload(&mut self, replacement: Option<String>) -> Result<()> {
+        let path = self.file.path().to_path_buf();
+        let replacing = replacement.is_some();
+        let (stage, text) = match replacement {
+            Some(text) => (StageRepository::parse_text(&text, &path)?, text),
+            None => {
+                let (stage_file, text) = StageRepository::load_with_text(&path)?;
+                (stage_file.stage, text)
+            }
+        };
+        let stage = restored(&self.aerospace, WatchedStage::from(stage))?;
+        if replacing {
+            StageRepository::write_text(&text, &path)?;
+        }
+        self.stage = stage;
+        self.file = GuardedStageFile::new(path, text);
         self.edited = false;
         self.unsaved = false;
         Ok(())
@@ -432,6 +448,50 @@ app = "Slack"
         assert!(message.contains("failed to parse"), "{message}");
         assert!(watcher.stage.entries()[0].binding.is_some());
         assert!(watcher.file.is_edited());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn replace_writes_the_new_stage_and_restores_it() {
+        let path = temp_stage_file("replace", SAFARI_ON_1);
+        let aerospace = Aerospace::mock_with_windows(vec![
+            window(10, "Safari", "Docs", "1"),
+            window(11, "Zed", "main.rs", "1"),
+        ]);
+        let mut watcher =
+            StageWatcher::start(aerospace, watched(SAFARI_ON_1), guarded(&path)).unwrap();
+        let content = format!("{SAFARI_ON_1}\n[[workspace.window]]\napp = \"Zed\"\n");
+
+        let response = send(
+            &mut watcher,
+            Request::Replace {
+                content: content.clone(),
+            },
+        );
+
+        assert_eq!(response, Response::Reloaded { bound: 2, total: 2 });
+        assert_eq!(fs::read_to_string(&path).unwrap(), content);
+        assert!(!watcher.file.is_edited());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn replace_with_an_invalid_stage_changes_nothing() {
+        let path = temp_stage_file("replace-broken", SAFARI_ON_1);
+        let aerospace = Aerospace::mock_with_windows(vec![window(10, "Safari", "Docs", "1")]);
+        let mut watcher =
+            StageWatcher::start(aerospace, watched(SAFARI_ON_1), guarded(&path)).unwrap();
+
+        let response = send(
+            &mut watcher,
+            Request::Replace {
+                content: "[[workspace".into(),
+            },
+        );
+
+        assert!(matches!(response, Response::Error { .. }), "{response:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), SAFARI_ON_1);
+        assert!(watcher.stage.entries()[0].binding.is_some());
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 

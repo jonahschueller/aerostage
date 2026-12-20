@@ -1,13 +1,20 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 
 use crate::{
     aerospace::Aerospace,
     capture::capture::StageCapturer,
     cli::CommandHandler,
     common::parse_workspace_list,
-    stage::{lock::StageLock, repository::StageRepository, run_files::RunFiles},
+    config::Config,
+    stage::{
+        UnresolvedStage,
+        lock::{StageLock, StageLockError},
+        repository::StageRepository,
+        run_files::RunFiles,
+    },
+    watch,
 };
 
 pub struct CaptureCommandHandler {
@@ -16,6 +23,7 @@ pub struct CaptureCommandHandler {
     pub workspaces: Option<String>,
     pub default_workspace: Option<String>,
     pub stdout_output: bool,
+    pub reload: bool,
 }
 
 pub(crate) fn resolve_captured_stage_name<'a>(
@@ -71,9 +79,9 @@ impl CommandHandler for CaptureCommandHandler {
             self.name.as_deref(),
             self.stdout_output,
         )?;
-        let _lock = match target.path.as_deref() {
-            Some(path) => Some(StageLock::try_acquire(&RunFiles::for_stage(config, path)?)?),
-            None => None,
+        let destination = match target.path {
+            Some(path) => self.file_destination(config, path)?,
+            None => Destination::Stdout,
         };
 
         let aerospace = Aerospace::connect()?;
@@ -90,25 +98,70 @@ impl CommandHandler for CaptureCommandHandler {
             )
             .context("Failed to capture stage")?;
 
-        match &target.path {
-            Some(file_path) => {
-                StageRepository::save_to_file(&stage, file_path)?;
-                log::info!(
-                    "captured {} windows to {}",
-                    stage
-                        .workspaces
-                        .iter()
-                        .map(|ws| ws.windows.len())
-                        .sum::<usize>(),
-                    file_path.display()
-                );
-            }
-            None => stage
+        match destination {
+            Destination::File { path, lock: _lock } => save(&stage, &path)?,
+            Destination::Watch { path, files } => hand_to_watch(&stage, &path, &files)?,
+            Destination::Stdout => stage
                 .write(Box::new(std::io::stdout().lock()))
                 .context("Failed to capture stage.")?,
         }
 
         Ok(())
+    }
+}
+
+enum Destination {
+    Stdout,
+    File { path: PathBuf, lock: StageLock },
+    Watch { path: PathBuf, files: RunFiles },
+}
+
+impl CaptureCommandHandler {
+    fn file_destination(&self, config: &Config, path: PathBuf) -> Result<Destination> {
+        let files = RunFiles::for_stage(config, &path)?;
+        match StageLock::try_acquire(&files) {
+            Ok(lock) => Ok(Destination::File { path, lock }),
+            Err(StageLockError::Busy { .. }) if self.reload => {
+                Ok(Destination::Watch { path, files })
+            }
+            Err(StageLockError::Busy { path }) => bail!(
+                "stage '{}' is watched. Add --reload to capture it and reload the watch.",
+                path.display()
+            ),
+            Err(err) => Err(err.into()),
+        }
+    }
+}
+
+fn save(stage: &UnresolvedStage, path: &Path) -> Result<()> {
+    StageRepository::save_to_file(stage, path)?;
+    log::info!(
+        "captured {} windows to {}",
+        stage
+            .workspaces
+            .iter()
+            .map(|ws| ws.windows.len())
+            .sum::<usize>(),
+        path.display()
+    );
+    Ok(())
+}
+
+fn hand_to_watch(stage: &UnresolvedStage, path: &Path, files: &RunFiles) -> Result<()> {
+    match watch::replace_stage(files, stage.to_toml()?)? {
+        Some((bound, total)) => {
+            log::info!("captured {} and reloaded its watch", path.display());
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            println!(
+                "Captured stage '{name}' and reloaded its watch: {bound} of {total} entries bound."
+            );
+            Ok(())
+        }
+        // The watch stopped after capture found the stage locked.
+        None => {
+            let _lock = StageLock::try_acquire(files)?;
+            save(stage, path)
+        }
     }
 }
 

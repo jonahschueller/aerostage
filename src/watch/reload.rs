@@ -29,8 +29,18 @@ impl CommandHandler for ReloadCommandHandler {
     }
 }
 
+/// Hands a captured stage to the watch that holds it, which saves and
+/// reloads it. Returns `None` if no watch runs for the stage.
+pub fn replace_stage(files: &RunFiles, content: String) -> Result<Option<(usize, usize)>> {
+    send(files, &Request::Replace { content })
+}
+
 fn reload(files: &RunFiles) -> Result<Option<(usize, usize)>> {
-    match client::send(files, &Request::Reload) {
+    send(files, &Request::Reload)
+}
+
+fn send(files: &RunFiles, request: &Request) -> Result<Option<(usize, usize)>> {
+    match client::send(files, request) {
         Ok(Response::Reloaded { bound, total }) => Ok(Some((bound, total))),
         Ok(Response::Error { message }) => bail!("the watch could not reload: {message}"),
         Ok(other) => bail!("unexpected reply to reload: {other:?}"),
