@@ -39,6 +39,8 @@ impl CommandHandler for WatchCommandHandler {
         let events = aerospace
             .subscribe()
             .context("Failed to subscribe to AeroSpace events.")?;
+        let (inputs, receiver) = mpsc::channel();
+        let _server = ControlServer::start(&lock, &run_files.socket, inputs.clone())?;
 
         let mut watcher = StageWatcher::start(
             aerospace,
@@ -49,8 +51,6 @@ impl CommandHandler for WatchCommandHandler {
         let (bound, total) = watcher.bound_entries();
         info!("restored stage '{stage_name}': bound {bound}/{total} entries");
 
-        let (inputs, receiver) = mpsc::channel();
-        let _server = ControlServer::start(&lock, &run_files.socket, inputs.clone())?;
         forward_events(events, inputs);
 
         match watcher.run(stage_name, Wakeups::new(receiver, QUIET_PERIOD))? {
