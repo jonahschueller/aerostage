@@ -78,8 +78,6 @@ pub struct StageFile {
 pub struct StageRepository {}
 
 impl StageRepository {
-    /// Writes a temp file next to the stage file and renames it, so a stage
-    /// file is never left half-written.
     pub fn save_to_file<P: AsRef<Path>>(stage: &UnresolvedStage, path: P) -> Result<()> {
         let path = normalize_stage_filepath(path.as_ref())?;
         let content = stage
@@ -88,7 +86,12 @@ impl StageRepository {
                 path: path.clone(),
                 source,
             })?;
+        Self::write_text(&content, &path)
+    }
 
+    /// Writes a temp file next to the stage file and renames it, so a stage
+    /// file is never left half-written.
+    pub fn write_text(content: &str, path: &Path) -> Result<()> {
         let temp_path = path.with_extension("toml.tmp");
         let create_error = |source| StageRepositoryError::CreateFile {
             path: temp_path.clone(),
@@ -99,13 +102,17 @@ impl StageRepository {
         }
         fs::write(&temp_path, content).map_err(create_error)?;
 
-        fs::rename(&temp_path, &path).map_err(|source| StageRepositoryError::ReplaceFile {
-            path: path.clone(),
+        fs::rename(&temp_path, path).map_err(|source| StageRepositoryError::ReplaceFile {
+            path: path.to_path_buf(),
             source,
         })
     }
 
     pub fn load_from_file<P: AsRef<Path>>(path: P) -> Result<StageFile> {
+        Self::load_with_text(path).map(|(file, _)| file)
+    }
+
+    pub fn load_with_text<P: AsRef<Path>>(path: P) -> Result<(StageFile, String)> {
         let path = normalize_stage_filepath(path.as_ref())?;
 
         let content =
@@ -120,7 +127,7 @@ impl StageRepository {
                 source,
             })?;
 
-        Ok(StageFile { path, stage })
+        Ok((StageFile { path, stage }, content))
     }
 
     pub fn load_from_relative_path(config: &Config, stage_name: &str) -> Result<StageFile> {
