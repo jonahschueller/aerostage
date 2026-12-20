@@ -111,15 +111,19 @@ Workspace names in a stage and in `--from-workspaces` can be `@focused`; see [Fo
 aerostage watch work
 ```
 
-Restores `work.toml` once, then keeps running and updates the stage file when its windows change. Omit the stage name to watch the default stage. Start it with AeroSpace:
+Restores `work.toml`, then keeps running and updates the stage file as its windows move. Omit the stage name to watch the default stage. Start it with AeroSpace:
 
 ```toml
 after-startup-command = ['exec-and-forget aerostage watch']
 ```
 
-Stop it with `aerostage watch stop work`, or `aerostage watch stop` for the default stage. Watch saves the stage once more before it exits, and `watch stop` returns once the watch has exited, so `aerostage watch stop && aerostage watch` restarts it. Stopping a stage that isn't watched only prints a notice.
+Control a running watch:
 
-`aerostage watch status work` lists the stage's entries and whether each is bound to a window or waiting for one:
+```sh
+aerostage watch status work   # which entries have found their window
+aerostage watch reload work   # apply edits you made to the stage file
+aerostage watch stop work
+```
 
 ```text
 Stage 'work' is watched: 2 of 3 entries bound.
@@ -130,30 +134,15 @@ WORKSPACE    | APP    | TITLE | STATE
 2            | Zed    |       | waiting
 ```
 
-`--json` prints the same entries, plus `"watched": false` when no watch runs for the stage and `"file_edited": true` when the stage file was edited while watching.
+How watch behaves:
 
-`aerostage watch start work` is the long form of `aerostage watch work`. Use it to watch a stage named like a subcommand, such as `stop`.
-
-Watch only manages the windows the stage describes. Each entry in the stage is either bound to a live window or waiting for one:
-
-- When a bound window moves to another workspace, the stage follows it.
-- When a bound window closes, its entry stays in the stage and waits. Quitting apps or shutting down the Mac therefore leaves the stage as it was.
-- When a new window opens, it can claim a waiting entry: by title first, then by app. Watch moves it to the entry's workspace. If the window had focus, focus follows it.
-
-Watch keeps your edits:
-
-- A title is only updated if it was an exact copy of the window title when the window was bound. Titles you edited stay as written.
-- An entry under `@focused` stays `@focused` until its window leaves the workspace `@focused` stood for.
-- A workspace's `layout` is updated only if the stage already sets one and a bound window is on that workspace.
-- If you edit the stage file while watch runs, watch stops saving it, so your edit is never overwritten. `watch status` and the log show that the file was edited. Run `aerostage watch reload` to apply your edits. Until then, window moves are not saved.
-
-`aerostage watch reload work` works like a restart that keeps the watch running: watch reads the stage file again and restores it exactly as at startup, including layouts and `default_workspace`. Windows of `@focused` entries move to the workspace that has focus when you reload. If the file doesn't parse, reload prints the error and watch keeps running with the stage it had.
-
-Limits:
-
-- Only one watch can run per stage. While it runs, `capture` refuses to write that stage; `capture --stdout` still works.
-- Watch never adds windows to the stage. To add new ones, stop watch, capture the stage again, and start watch again.
-- Watch reads the stage file only when it starts or reloads. Saving drops comments from the file.
+- It only manages the windows in the stage and never adds new ones. To add windows, capture the stage again.
+- When a window moves, the stage follows. When it closes, its entry stays, so quitting apps or shutting down keeps the stage intact.
+- A newly opened window that fits a waiting entry is moved to that entry's workspace.
+- Titles you edited by hand are kept.
+- If you edit the stage file while watch runs, watch stops saving it until you run `watch reload`, so your edits are never overwritten. Reload applies the file as if watch had just started.
+- Saving drops comments from the stage file.
+- One watch runs per stage, and `capture` won't overwrite a watched stage.
 
 ## Stage files
 
