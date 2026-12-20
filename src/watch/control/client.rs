@@ -35,6 +35,12 @@ pub enum ControlError {
     },
 }
 
+/// Asks the socket alone: a crashed watch's leftover socket refuses the
+/// connection, and probing the lock could make a starting watch fail.
+pub fn is_watched(files: &RunFiles) -> bool {
+    UnixStream::connect(&files.socket).is_ok()
+}
+
 pub fn send(files: &RunFiles, request: &Request) -> Result<Response, ControlError> {
     let path = || files.stage.clone();
     let io_error = |source: io::Error| match source.kind() {
@@ -100,6 +106,27 @@ mod tests {
         let error = send(&files, &Request::Stop).unwrap_err();
 
         assert!(matches!(error, ControlError::NotWatched { .. }));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_stage_is_watched_while_its_socket_listens() {
+        let (dir, files) = files("listening");
+        fs::create_dir_all(files.socket.parent().unwrap()).unwrap();
+
+        let listener = std::os::unix::net::UnixListener::bind(&files.socket).unwrap();
+        assert!(is_watched(&files));
+
+        drop(listener);
+        assert!(!is_watched(&files), "a leftover socket file is not a watch");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_stage_without_a_socket_is_not_watched() {
+        let (dir, files) = files("no-socket");
+
+        assert!(!is_watched(&files));
         let _ = fs::remove_dir_all(dir);
     }
 

@@ -68,6 +68,8 @@ fn serve(stream: &UnixStream, inputs: &Sender<Input>) -> io::Result<()> {
 
     let response = match read_message::<Request>(&mut BufReader::new(stream)) {
         Ok(request) => ask_loop(request, inputs),
+        // `is_watched` connects and hangs up without a request.
+        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
         Err(err) => Response::Error {
             message: format!("invalid request: {err}"),
         },
@@ -156,6 +158,20 @@ mod tests {
         let response = send_raw(&fixture.files.socket, "{\"command\":\"dance\"}\n");
 
         assert!(matches!(response, Response::Error { .. }));
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_connection_without_a_request_gets_no_reply() {
+        let fixture = Fixture::new("probe");
+        let (_server, receiver) = fixture.start();
+
+        let stream = UnixStream::connect(&fixture.files.socket).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut reply = String::new();
+        io::Read::read_to_string(&mut &stream, &mut reply).unwrap();
+
+        assert_eq!(reply, "");
         assert!(receiver.try_recv().is_err());
     }
 

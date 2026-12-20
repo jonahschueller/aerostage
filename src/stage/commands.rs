@@ -2,8 +2,11 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 
 use crate::{
-    cli::CommandHandler, common::format::format_table, config::Config,
-    stage::repository::StageRepository,
+    cli::CommandHandler,
+    common::format::format_table,
+    config::Config,
+    stage::{repository::StageRepository, run_files::RunFiles},
+    watch,
 };
 
 #[derive(Serialize)]
@@ -11,6 +14,7 @@ struct StageListOutput<'a> {
     stage_name: Option<&'a str>,
     file_path: Option<&'a str>,
     file_name: Option<&'a str>,
+    watched: bool,
 }
 
 pub struct StageListCommandHandler {
@@ -22,14 +26,17 @@ impl CommandHandler for StageListCommandHandler {
         let stage_files = StageRepository::load_from_config(config)
             .with_context(|| "Failed to load stages from config.")?;
 
-        let stages_output: Vec<StageListOutput> = stage_files
+        let stages_output = stage_files
             .iter()
-            .map(|s| StageListOutput {
-                stage_name: s.stage.name.as_deref(),
-                file_name: s.path.file_name().and_then(|f| f.to_str()),
-                file_path: s.path.to_str(),
+            .map(|s| {
+                Ok(StageListOutput {
+                    stage_name: s.stage.name.as_deref(),
+                    file_name: s.path.file_name().and_then(|f| f.to_str()),
+                    file_path: s.path.to_str(),
+                    watched: watch::is_watched(&RunFiles::for_stage(config, &s.path)?),
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
 
         if self.json_output {
             let json_output = serde_json::to_string_pretty(&stages_output)?;
@@ -43,6 +50,7 @@ impl CommandHandler for StageListCommandHandler {
                         s.stage_name.unwrap_or(""),
                         s.file_name.unwrap_or(""),
                         s.file_path.unwrap_or(""),
+                        if s.watched { "watched" } else { "" },
                     ]
                 })
                 .collect();

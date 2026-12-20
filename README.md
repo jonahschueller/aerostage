@@ -46,7 +46,7 @@ aerostage show work
 - `watch status [stage]` shows which entries of a watched stage are bound to a window. Add `--json` for JSON output.
 - `watch reload [stage]` applies edits made to the stage file while watch runs.
 - `watch stop [stage]` stops the watch for a stage.
-- `list` shows the saved stages. Add `--json` for JSON output.
+- `list` shows the saved stages and marks the ones being watched. Add `--json` for JSON output.
 - `show [stage]` prints a stage without restoring it.
 
 ## Capture
